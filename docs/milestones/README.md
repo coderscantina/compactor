@@ -13,7 +13,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | Complete, merged. Marking everything in the lens and applying deleted exactly the five expected folders at integration. The 3% criterion rests on the matcher's measured cost (0.17%), a wall-time run on an idle machine is still owed ([evidence](../evidence/m05-reclaimable-rules.md), [integration](../evidence/integration-wave3.md)) |
 | 06 | [Picker, preferences and appearance](06-picker-preferences-and-appearance.md) | 03 | App, Platform | In progress: merged and checked at integration, a real drag and drop is untested and the text field's 6 MB binary cost waits for Mike ([evidence](../evidence/m06-picker-preferences-and-appearance.md), [integration](../evidence/integration-wave3.md)) |
 | 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Complete, merged and checked at integration. Shares the text field's binary cost with 06, which waits for Mike ([evidence](../evidence/m07-find-palette-and-actions.md), [integration](../evidence/integration-wave3.md)) |
-| 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | Planned |
+| 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | In progress: built and tested as the ordinary user; the root criteria wait for Mike's password and the separate threat review is owed ([evidence](../evidence/m08-root-helper.md)) |
 | 09 | [Release gate](09-release-gate.md) | 01 to 08 | Core | Planned |
 
 The design round at the start of 03 needs only 01 and can run while 02 is built. The scanner half of 05 (rule parsing and matching) needs only 02 and can start beside 03.

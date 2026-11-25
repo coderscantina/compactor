@@ -68,8 +68,8 @@ pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
     let (sender, events) = async_channel::unbounded();
     let reclaimable = Reclaimable::load();
     let options = ScanOptions {
+        blocked_dirs: Some(crate::helper_client::dir_source()),
         rules: Some(reclaimable.rules()),
-        ..ScanOptions::default()
     };
     let (scan, job) = Scan::start(path, options, move |event| {
         // The window may already be closed; then nobody listens.
@@ -597,6 +597,7 @@ impl Render for ScanWindow {
             .on_action(cx.listener(Self::dismiss))
             .child(header)
             .children(crate::access_hint::render(self, &palette, cx))
+            .children(crate::helper_client::offer(self, &palette, cx))
             .children(reclaimable::error_strip(self, &palette, cx))
             .child(
                 div()

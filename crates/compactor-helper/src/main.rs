@@ -1,8 +1,188 @@
 //! The root helper: a launchd daemon that answers the two requests of
-//! `docs/contracts/helper-protocol.md`, read directory and delete. Milestone 08 implements it.
-//! This skeleton only reserves the crate and the binary name.
+//! `docs/contracts/helper-protocol.md`, read directory and delete, for the signed app only.
+//!
+//! launchd starts it when the app sends to its Mach service. Every new connection gets the
+//! app's code signing requirement before it is resumed, and every message is checked again by
+//! its audit token before anything in it is read. The helper exits after
+//! [`IDLE`] without a request.
+//!
+//! `--service <name>` listens on another Mach service. launchd only lets a process listen on
+//! the services its own plist names, so this serves the trust test, which runs the helper as
+//! the ordinary user under a private name.
 
-fn main() -> std::process::ExitCode {
-    eprintln!("compactor-helper: not implemented yet, see milestone 08");
-    std::process::ExitCode::FAILURE
+mod delete;
+mod paths;
+
+use std::ffi::CString;
+use std::os::fd::AsFd;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use compactor_helper::protocol::{Failure, KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
+use compactor_helper::trust::{self, APP_REQUIREMENT};
+use compactor_helper::xpc::{self, Connection, MACH_SERVICE_LISTENER, Object, XpcError};
+
+/// How long the helper waits for the next request before it exits.
+const IDLE: Duration = Duration::from_secs(10);
+
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let service = match (args.next().as_deref(), args.next(), args.next()) {
+        (None, ..) => compactor_helper::SERVICE.to_owned(),
+        (Some("--service"), Some(name), None) => match CString::new(name) {
+            Ok(name) => name,
+            Err(_) => return usage(),
+        },
+        _ => return usage(),
+    };
+    touch();
+    std::thread::spawn(exit_when_idle);
+    let listener = Connection::mach_service(&service, MACH_SERVICE_LISTENER);
+    listener.on_event(|event| match Connection::from_object(event) {
+        Some(peer) => accept(peer),
+        // The listener itself failed: launchd took the service away.
+        None => std::process::exit(1),
+    });
+    listener.resume();
+    xpc::run()
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: compactor-helper [--service <mach service name>]");
+    ExitCode::from(2)
+}
+
+/// Takes a new connection, if XPC will hold it to the app's signature.
+fn accept(peer: Connection) {
+    if !peer.require(APP_REQUIREMENT) {
+        peer.cancel();
+        return;
+    }
+    peer.on_event(|event| match event.error() {
+        // XPC dropped a message from code that isn't the app. The connection ends with it.
+        Some(XpcError::PeerRequirement) => eprintln!("compactor-helper: refused a caller"),
+        // Any other error ends the connection, and XPC lets go of it.
+        Some(_) => {}
+        None if event.is_dictionary() => handle(&event),
+        None => {}
+    });
+    peer.resume();
+}
+
+fn handle(message: &Object) {
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    // Before reading anything: the process behind this message, by its audit token.
+    match trust::check_sender(message, APP_REQUIREMENT) {
+        Ok(caller) => {
+            if let Some(reply) = Object::reply_to(message) {
+                let answer = answer(message, &caller);
+                reply.set_u64(KEY_VERSION, VERSION);
+                reply.set_data(KEY_BODY, &answer.encode());
+                reply.send_reply();
+            }
+        }
+        Err(status) => {
+            eprintln!("compactor-helper: refused a caller, status {}", status.0);
+            message.cancel_connection();
+        }
+    }
+    touch();
+    IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// The reply to one request from the app bundle at `caller`.
+fn answer(message: &Object, caller: &Path) -> Reply {
+    if message.u64(KEY_VERSION) != VERSION {
+        return Reply::UnknownVersion;
+    }
+    match message.data(KEY_BODY).and_then(Request::decode) {
+        None => Reply::Malformed,
+        Some(Request::ReadDir { path }) => match read_dir(&path) {
+            Ok(entries) => Reply::Entries(entries),
+            Err(failure) => Reply::Failed(failure),
+        },
+        Some(Request::Delete { paths }) => {
+            let protected = paths::Protected::current(Some(caller));
+            Reply::Deleted(
+                paths
+                    .iter()
+                    .map(|path| delete::delete(path, &protected))
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// Lists one directory, reached from `/` without following a link. Metadata only.
+fn read_dir(path: &Path) -> Result<Vec<compactor_scan::RawEntry>, Failure> {
+    let parts = paths::components(path)?;
+    let walk = paths::open_dirs(&parts)?;
+    compactor_scan::read_dir_at(walk.dir.as_fd()).map_err(|error| Failure::os(&error))
+}
+
+fn touch() {
+    *LAST_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// Exits once no request has run for [`IDLE`]. launchd starts the helper again on the next
+/// message, and the app's connection reconnects.
+fn exit_when_idle() {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let last = *LAST_REQUEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idle = last.is_none_or(|last| last.elapsed() >= IDLE);
+        if idle && IN_FLIGHT.load(Ordering::SeqCst) == 0 {
+            std::process::exit(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_dir_lists_one_directory_and_refuses_links_and_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/inner"), b"x").unwrap();
+        std::fs::write(root.join("file"), vec![1u8; 5000]).unwrap();
+        std::os::unix::fs::symlink(root.join("sub"), root.join("link")).unwrap();
+        let mut names: Vec<_> = read_dir(&root)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.name.into_string().unwrap(), entry.kind, entry.logical))
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        use compactor_scan::Kind;
+        assert_eq!(
+            names,
+            [
+                ("file".into(), Kind::File, 5000),
+                (
+                    "link".into(),
+                    Kind::Symlink,
+                    root.join("sub").as_os_str().len() as u64
+                ),
+                ("sub".into(), Kind::Directory, 0),
+            ]
+        );
+        assert_eq!(read_dir(&root.join("link")).unwrap_err().errno, libc::ELOOP);
+        assert_eq!(read_dir(Path::new("tmp")).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(
+            read_dir(&root.join("sub/..")).unwrap_err().errno,
+            libc::EINVAL
+        );
+    }
 }

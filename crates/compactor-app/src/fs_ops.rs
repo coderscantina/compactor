@@ -24,8 +24,13 @@ pub enum Access {
 /// Checks what [`trash`] and [`delete`] need: write access to the folder the item is in and the
 /// item owned by the user. Contents owned by others only show up as failures while deleting.
 pub fn access(path: &Path) -> Access {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return Access::Gone;
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        // Inside a folder the user can't search: only the helper sees it.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Access::NeedsHelper("Inside a folder you can't open");
+        }
+        Err(_) => return Access::Gone,
     };
     let Some(parent) = path
         .parent()
@@ -266,6 +271,12 @@ mod tests {
             Access::NeedsHelper(_)
         ));
         assert_eq!(access(&dir.path().join("missing")), Access::Gone);
+        // A folder the user can't search hides the item, which still needs the helper.
+        std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o000)).unwrap();
+        assert!(matches!(
+            access(&locked.join("file")),
+            Access::NeedsHelper(_)
+        ));
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o755)).unwrap();
     }
 }

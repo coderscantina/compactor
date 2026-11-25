@@ -2,7 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Bundled at Contents/Library/LaunchDaemons/ and registered with
      SMAppService.daemon(plistName: "com.coderscantina.compactor.helper.plist").
-     BundleProgram is relative to the app bundle. -->
+     BundleProgram is relative to the app bundle. launchd starts the helper when the app
+     connects to the Mach service, and the helper exits after 10 seconds without a request.
+     SpawnConstraint makes launchd run only a helper signed by the coderscantina team as
+     com.coderscantina.compactor.helper, so a binary swapped into the bundle never runs as root.
+     The team id is the one in crates/compactor-helper/src/trust.rs. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -18,5 +22,12 @@
 	<array>
 		<string>com.coderscantina.compactor</string>
 	</array>
+	<key>SpawnConstraint</key>
+	<dict>
+		<key>team-identifier</key>
+		<string>3XA3ND2F7P</string>
+		<key>signing-identifier</key>
+		<string>com.coderscantina.compactor.helper</string>
+	</dict>
 </dict>
 </plist>

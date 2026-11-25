@@ -9,6 +9,7 @@
 //! terminal = Terminal
 //! update_check = true
 //! access_hint = true
+//! helper_hint = true
 //! recent = 1764072000 /Users/mike/Development
 //! ```
 //!
@@ -44,6 +45,8 @@ pub struct Prefs {
     pub update_check: bool,
     /// Whether a scan with blocked folders offers Full Disk Access.
     pub access_hint: bool,
+    /// Whether folders and items only root can reach offer the root helper.
+    pub helper_hint: bool,
     /// Most recent first, at most [`RECENTS`], one per path.
     pub recents: Vec<Recent>,
 }
@@ -63,6 +66,7 @@ impl Default for Prefs {
             terminal: "Terminal".into(),
             update_check: true,
             access_hint: true,
+            helper_hint: true,
             recents: Vec::new(),
         }
     }
@@ -119,6 +123,7 @@ impl Prefs {
                 "terminal" if !value.is_empty() => prefs.terminal = value.to_owned(),
                 "update_check" => prefs.update_check = value != "false",
                 "access_hint" => prefs.access_hint = value != "false",
+                "helper_hint" => prefs.helper_hint = value != "false",
                 "recent" if prefs.recents.len() < RECENTS => {
                     let Some((seconds, path)) = value.split_once(' ') else {
                         continue;
@@ -151,11 +156,12 @@ impl Prefs {
         };
         let mut text = format!(
             "appearance = {appearance}\naccent = {}\nsize_mode = {size_mode}\nterminal = {}\n\
-             update_check = {}\naccess_hint = {}\n",
+             update_check = {}\naccess_hint = {}\nhelper_hint = {}\n",
             accent_name(self.accent),
             self.terminal.replace('\n', " ").trim(),
             self.update_check,
             self.access_hint,
+            self.helper_hint,
         );
         for recent in &self.recents {
             // A path that isn't UTF-8 or holds a line break can't be written as one line.
@@ -279,6 +285,7 @@ mod tests {
             terminal: "Ghostty".into(),
             update_check: false,
             access_hint: false,
+            helper_hint: false,
             recents: Vec::new(),
         };
         prefs.add_recent("/Volumes/Backup Disk".into(), at(1_700_000_000));

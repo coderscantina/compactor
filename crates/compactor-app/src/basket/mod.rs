@@ -107,6 +107,14 @@ pub fn set_helper(delete: HelperDelete, cx: &mut App) {
     cx.set_global(Helper(delete));
 }
 
+/// Lists the items the user can't remove as needing the helper again, after it was switched
+/// off.
+pub fn clear_helper(cx: &mut App) {
+    if cx.has_global::<Helper>() {
+        cx.remove_global::<Helper>();
+    }
+}
+
 fn helper(cx: &App) -> Option<HelperDelete> {
     cx.try_global::<Helper>().map(|helper| helper.0.clone())
 }

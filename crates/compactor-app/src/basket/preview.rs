@@ -28,6 +28,14 @@ use crate::scan_window::ScanWindow;
 use crate::theme::{self, BASKET_ROW_HEIGHT, Palette, TEXT_SM};
 use crate::{control, format, ui};
 
+/// Where an item goes: the root helper always deletes for good.
+fn destination(chosen: Destination, access: Access) -> Destination {
+    match access {
+        Access::NeedsHelper(_) => Destination::Permanent,
+        _ => chosen,
+    }
+}
+
 /// The dialog's own size for titles.
 const TITLE_SIZE: gpui::Pixels = px(17.);
 
@@ -154,7 +162,7 @@ impl Preview {
                 continue;
             }
             figures.after_trash += size;
-            match basket.destination(item) {
+            match destination(basket.destination(item), access) {
                 Destination::Permanent => {
                     figures.now += size;
                     figures.permanent_count += 1;
@@ -394,7 +402,7 @@ impl Preview {
                 let (destination, muted) = match access {
                     Access::NeedsHelper(_) if !self.removable(access) => ("Needs the helper", true),
                     Access::Gone => ("Gone", true),
-                    _ => match basket.destination(item) {
+                    _ => match destination(basket.destination(item), access) {
                         Destination::Trash => ("Trash", false),
                         Destination::Permanent => ("Delete for good", false),
                     },

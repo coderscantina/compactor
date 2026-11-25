@@ -7,8 +7,21 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+# The library holds what the app and the helper share: the protocol, the XPC calls, the trust
+# checks and the client. The request handlers live in the binary only.
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "compactor-helper"
 path = "src/main.rs"
 
 [dependencies]
+# The helper reads a directory with the scanner's own getattrlistbulk code.
+compactor-scan = { path = "../compactor-scan" }
+libc = { workspace = true }
+# Event handlers for libxpc are blocks. The version gpui already builds.
+block2 = "0.6.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
