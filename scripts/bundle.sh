@@ -113,11 +113,15 @@ if [ -f "$PACKAGING/$HELPER_PLIST" ] && install_bin "$HELPER" "$app/Contents/Mac
   cp "$PACKAGING/$HELPER_PLIST" "$app/Contents/Library/LaunchDaemons/"
 fi
 
-# Debug code never ships. The control channel (the app's `control` feature) is the only code
-# that reads COMPACTOR_CONTROL, so the name in a binary means the feature was on.
+# Debug and test code never ships. The control channel (the app's `control` feature) is the
+# only code that reads COMPACTOR_CONTROL, and only the helper's `test-trust` feature compiles in
+# the test identifiers, so either string in a binary means the feature was on.
 for bin in "$app/Contents/MacOS/"*; do
   if LC_ALL=C grep -qaF COMPACTOR_CONTROL "$bin"; then
     fail "$bin has the control channel. Build without --features control."
+  fi
+  if LC_ALL=C grep -qaE 'com\.coderscantina\.compactor(\.helper)?\.test' "$bin"; then
+    fail "$bin accepts the trust test's identifiers. Build without --features test-trust."
   fi
 done
 

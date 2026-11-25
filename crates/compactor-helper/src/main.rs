@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use compactor_helper::protocol::{Failure, KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
-use compactor_helper::trust::{self, APP_REQUIREMENT};
+use compactor_helper::trust;
 use compactor_helper::walk;
 use compactor_helper::xpc::{self, Connection, MACH_SERVICE_LISTENER, Object, XpcError};
 
@@ -65,7 +65,7 @@ fn usage() -> ExitCode {
 
 /// Takes a new connection, if XPC will hold it to the app's signature.
 fn accept(peer: Connection) {
-    if !peer.require(APP_REQUIREMENT) {
+    if !peer.require(trust::APP.requirement) {
         peer.cancel();
         return;
     }
@@ -83,7 +83,7 @@ fn accept(peer: Connection) {
 fn handle(message: &Object) {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     // Before reading anything: the process behind this message, by its audit token.
-    match trust::check_sender(message, APP_REQUIREMENT) {
+    match trust::check_sender(message, &trust::APP) {
         Ok(caller) => {
             if let Some(reply) = Object::reply_to(message) {
                 let answer = answer(message, &caller);
@@ -92,8 +92,8 @@ fn handle(message: &Object) {
                 reply.send_reply();
             }
         }
-        Err(status) => {
-            eprintln!("compactor-helper: refused a caller, status {}", status.0);
+        Err(why) => {
+            eprintln!("compactor-helper: refused a caller: {why:?}");
             message.cancel_connection();
         }
     }

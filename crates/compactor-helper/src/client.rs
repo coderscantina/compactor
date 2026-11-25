@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::protocol::{KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
-use crate::trust;
+use crate::trust::{self, Peer};
 use crate::xpc::{Connection, MACH_SERVICE_PRIVILEGED, Object, XpcError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,19 +48,19 @@ const DELETE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub struct Client {
     service: CString,
     flags: u64,
-    requirement: &'static CStr,
+    peer: &'static Peer,
     connection: Mutex<Option<Connection>>,
 }
 
 impl Client {
     /// The installed helper: the system service, signed as the helper.
     pub fn system() -> Client {
-        Client::new(crate::SERVICE, true, trust::HELPER_REQUIREMENT)
+        Client::new(crate::SERVICE, true, &trust::HELPER)
     }
 
     /// A client of `service`, looked up in the system domain when `privileged`, whose answers
-    /// must come from code that satisfies `requirement`.
-    pub fn new(service: &CStr, privileged: bool, requirement: &'static CStr) -> Client {
+    /// must come from `peer`.
+    pub fn new(service: &CStr, privileged: bool, peer: &'static Peer) -> Client {
         Client {
             service: service.to_owned(),
             flags: if privileged {
@@ -68,7 +68,7 @@ impl Client {
             } else {
                 0
             },
-            requirement,
+            peer,
             connection: Mutex::new(None),
         }
     }
@@ -117,7 +117,7 @@ impl Client {
             return Err(ClientError::Malformed);
         }
         // The connection checked the helper already; this checks the process behind this reply.
-        trust::check_sender(reply, self.requirement).map_err(|_| ClientError::Untrusted)?;
+        trust::check_sender(reply, self.peer).map_err(|_| ClientError::Untrusted)?;
         if reply.u64(KEY_VERSION) != VERSION {
             return Err(ClientError::Version);
         }
@@ -138,7 +138,7 @@ impl Client {
             return Ok(connection.clone());
         }
         let connection = Connection::mach_service(&self.service, self.flags);
-        if !connection.require(self.requirement) {
+        if !connection.require(self.peer.requirement) {
             connection.cancel();
             return Err(XpcError::Other);
         }

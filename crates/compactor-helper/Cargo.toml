@@ -16,6 +16,13 @@ path = "src/lib.rs"
 name = "compactor-helper"
 path = "src/main.rs"
 
+[features]
+# For tests/trust.sh only: both sides expect the test identifiers
+# com.coderscantina.compactor.test and com.coderscantina.compactor.helper.test instead of the
+# production ones, so the test never signs anything as the real app or helper. bundle.sh never
+# turns it on and fails if a bundled binary has it.
+test-trust = []
+
 [dependencies]
 # The helper reads a directory with the scanner's own getattrlistbulk code.
 compactor-scan = { path = "../compactor-scan" }

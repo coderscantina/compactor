@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use compactor_helper::client::{Client, ClientError};
 use compactor_helper::protocol::{Reply, Request};
-use compactor_helper::trust::HELPER_REQUIREMENT;
+use compactor_helper::trust::HELPER;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
         _ => return ExitCode::from(2),
     };
     let service = CString::new(service.as_str()).expect("a service name without NUL");
-    let client = Client::new(&service, false, HELPER_REQUIREMENT);
+    let client = Client::new(&service, false, &HELPER);
     match client.send(&request) {
         Ok(Reply::Entries(entries)) => println!("entries {}", entries.len()),
         Ok(Reply::Deleted(results)) => {

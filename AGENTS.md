@@ -12,6 +12,7 @@ Read [docs/README.md](docs/README.md) and follow its reading order. The technica
 - Stay inside your file ownership. Changes to shared files (workspace `Cargo.toml`, the contracts, design tokens, the built-in rule list, the key map) go to their owner as a request.
 - Deleting is tested on generated trees in a temp directory only. Never apply a basket, call the trash or the helper's delete request on Mike's real files. Scanning real folders is fine, it only reads.
 - Never install or register the root helper on Mike's machine without his go. It asks for an admin password.
+- Never sign anything with the production identifiers (`com.coderscantina.compactor`, `com.coderscantina.compactor.helper`) except through `scripts/bundle.sh`. A signed copy of a test binary under those names would talk to the real helper for good. Tests sign with the test identifiers of the helper's `test-trust` feature, as `crates/compactor-helper/tests/trust.sh` does.
 - Scope changes, relaxed targets and anything touching privacy, signing or the helper's request list go to Mike. Routine choices inside the contract are yours.
 - A subagent in its own worktree commits its checked task to its task branch. Everything else waits until Mike asks for a commit.
 - Hand back with the [completion report](docs/development-workflow.md#completion-report).
@@ -20,7 +21,8 @@ Read [docs/README.md](docs/README.md) and follow its reading order. The technica
 
 Run the checks for the paths you changed. The toolchain is pinned in `rust-toolchain.toml`. In a worktree, set `CARGO_TARGET_DIR=$HOME/.cache/compactor-target` so worktrees share one build.
 
-- Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. The debug-only features get their own lint run: `cargo clippy -p compactor-app --all-targets --features control -- -D warnings`
+- Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. The debug-only features get their own lint run: `cargo clippy -p compactor-app --all-targets --features control -- -D warnings` and `cargo clippy -p compactor-helper --all-targets --features test-trust -- -D warnings`
+- Helper trust: `crates/compactor-helper/tests/trust.sh` runs the helper as a per-user launchd job, no root, and boots it out afterwards. It needs a Developer ID identity in the keychain and takes about two minutes
 - Fixtures: `scripts/fixtures.sh [correctness|capacity|all]` writes the test trees to `$COMPACTOR_FIXTURES`, default `$HOME/.cache/compactor-fixtures`. Tests that need them are `#[ignore]`d: run them with `COMPACTOR_FIXTURES=$HOME/.cache/compactor-fixtures cargo test -p compactor-scan -- --ignored`. After editing the generator, run `shellcheck scripts/fixtures.sh`
 
 Documentation names a command only after the code adds it.
