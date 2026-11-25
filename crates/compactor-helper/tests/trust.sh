@@ -33,7 +33,13 @@ trap cleanup EXIT
 
 helper=$work/compactor-helper
 probe() { "$work/probe-$1" "$label" "${@:2}" || true; }
+# `start constrained` adds the spawn constraint of the bundled plist, so launchd only runs a
+# helper signed by the team as the helper.
 start() {
+  local constraint=
+  if [ "${1:-}" = constrained ]; then
+    constraint="<key>SpawnConstraint</key><dict><key>team-identifier</key><string>3XA3ND2F7P</string><key>signing-identifier</key><string>com.coderscantina.compactor.helper</string></dict>"
+  fi
   cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,6 +49,7 @@ start() {
   <key>ProgramArguments</key><array><string>$helper</string><string>--service</string><string>$label</string></array>
   <key>MachServices</key><dict><key>$label</key><true/></dict>
   <key>StandardErrorPath</key><string>$work/helper.log</string>
+  $constraint
 </dict>
 </plist>
 PLIST
@@ -76,7 +83,7 @@ mkdir -p "$work/tree/folder/inner"
 printf x >"$work/tree/victim"
 printf y >"$work/tree/folder/inner/file"
 
-start
+start constrained
 expect "linker-signed client" "error unavailable" "$(probe linker read "$work/tree")"
 expect "ad hoc client with the app's identifier" "error unavailable" "$(probe adhoc read "$work/tree")"
 expect "Developer ID client with another identifier" "error unavailable" "$(probe other read "$work/tree")"
@@ -97,7 +104,18 @@ sleep 12
 expect "idle helper not running" "not running" "$(state)"
 expect "started again on demand" "entries 0" "$(probe signed read "$work/tree")"
 
-# The mirror check: a helper not signed as the helper gets no requests.
+# A helper signed as something else: launchd won't run it under the constraint, and the
+# client gives up after its read timeout of 30 seconds.
+stop
+codesign --force --timestamp=none --options runtime --identifier com.coderscantina.other \
+  --sign "$identity" "$helper"
+start constrained
+expect "helper breaking the spawn constraint" "error unavailable" "$(probe signed read "$work/tree")"
+expect "  the kernel stopped it" OS_REASON_CODESIGNING \
+  "$(launchctl print "$domain/$label" | sed -n 's/^[[:space:]]*last exit reason = //p' | head -n1)"
+
+# The mirror check on its own, without the constraint: the client refuses a helper not
+# signed as the helper.
 stop
 codesign --force --sign - --identifier com.coderscantina.compactor.helper "$helper"
 start

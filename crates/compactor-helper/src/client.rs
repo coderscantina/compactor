@@ -3,6 +3,7 @@
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use crate::protocol::{KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
 use crate::trust;
@@ -34,6 +35,11 @@ impl fmt::Display for ClientError {
 }
 
 impl std::error::Error for ClientError {}
+
+/// How long a directory read may take before the helper counts as not answering.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one delete may take: a large folder owned by root takes minutes.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// A connection to one helper service, opened on first use and opened again after an error.
 pub struct Client {
@@ -71,24 +77,32 @@ impl Client {
         message.set_data(KEY_BODY, &request.encode());
         // A helper that exited while idle interrupts the connection once; launchd starts a new
         // one for the next message.
-        match self.send_once(&message) {
-            Err(XpcError::Interrupted) => self.send_once(&message),
+        let timeout = match request {
+            Request::ReadDir { .. } => READ_TIMEOUT,
+            Request::Delete { .. } => DELETE_TIMEOUT,
+        };
+        match self.send_once(&message, timeout) {
+            Err(XpcError::Interrupted) => self.send_once(&message, timeout),
             other => other,
         }
         .map_err(|error| {
             self.forget();
             match error {
                 XpcError::PeerRequirement => ClientError::Untrusted,
-                XpcError::Invalid | XpcError::Interrupted => ClientError::Unavailable,
+                XpcError::Invalid | XpcError::Interrupted | XpcError::Timeout => {
+                    ClientError::Unavailable
+                }
                 XpcError::Other => ClientError::Other("The helper connection failed".into()),
             }
         })
         .and_then(|reply| self.decode(&reply))
     }
 
-    fn send_once(&self, message: &Object) -> Result<Object, XpcError> {
+    fn send_once(&self, message: &Object, timeout: Duration) -> Result<Object, XpcError> {
         let connection = self.connection()?;
-        let reply = connection.send_with_reply(message);
+        let reply = connection
+            .send_with_reply(message, timeout)
+            .ok_or(XpcError::Timeout)?;
         match reply.error() {
             Some(error) => Err(error),
             None => Ok(reply),
@@ -124,7 +138,7 @@ impl Client {
             connection.cancel();
             return Err(XpcError::Other);
         }
-        // Replies and errors arrive through `send_with_reply`.
+        // Replies and errors arrive through the reply handler of each message.
         connection.on_event(|_| {});
         connection.resume();
         *slot = Some(connection.clone());

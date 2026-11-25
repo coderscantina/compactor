@@ -3,6 +3,8 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use block2::{Block, RcBlock};
 
@@ -54,7 +56,12 @@ unsafe extern "C" {
     fn xpc_connection_resume(connection: Raw);
     fn xpc_connection_cancel(connection: Raw);
     fn xpc_connection_send_message(connection: Raw, message: Raw);
-    fn xpc_connection_send_message_with_reply_sync(connection: Raw, message: Raw) -> Raw;
+    fn xpc_connection_send_message_with_reply(
+        connection: Raw,
+        message: Raw,
+        queue: Raw,
+        handler: &Block<dyn Fn(Raw)>,
+    );
 
     fn dispatch_main() -> !;
 }
@@ -229,6 +236,8 @@ pub enum XpcError {
     Interrupted,
     /// The other side's code signature doesn't satisfy the requirement.
     PeerRequirement,
+    /// No reply in time.
+    Timeout,
     Other,
 }
 
@@ -285,13 +294,28 @@ impl Connection {
         unsafe { xpc_connection_cancel(self.0.as_raw()) }
     }
 
-    /// Sends a message and waits for its reply, or an error object when none comes.
-    pub fn send_with_reply(&self, message: &Object) -> Object {
-        // SAFETY: a live, resumed connection and a dictionary; the reply comes retained.
-        let raw = unsafe {
-            xpc_connection_send_message_with_reply_sync(self.0.as_raw(), message.as_raw())
-        };
-        Object::owned(raw).expect("XPC returns a reply or an error")
+    /// Sends a message and waits up to `timeout` for its reply, or the error object XPC
+    /// delivers instead. `None` when neither came in time: XPC waits for good when launchd
+    /// keeps failing to start the service, as with a helper that breaks its spawn constraint.
+    pub fn send_with_reply(&self, message: &Object, timeout: Duration) -> Option<Object> {
+        let (sender, reply) = mpsc::sync_channel(1);
+        let handler = RcBlock::new(move |raw: Raw| {
+            // SAFETY: XPC passes a live object for the length of the call.
+            if let Some(object) = unsafe { Object::retained(raw) } {
+                let _ = sender.try_send(object);
+            }
+        });
+        // SAFETY: a live, resumed connection and a dictionary. XPC copies the block and calls
+        // it once on a global queue.
+        unsafe {
+            xpc_connection_send_message_with_reply(
+                self.0.as_raw(),
+                message.as_raw(),
+                std::ptr::null_mut(),
+                &handler,
+            )
+        }
+        reply.recv_timeout(timeout).ok()
     }
 }
 
