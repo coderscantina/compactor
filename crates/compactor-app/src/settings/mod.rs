@@ -384,6 +384,7 @@ impl Render for Settings {
                     ))
                     .children(extra),
             )
+            .children(crate::update_check::notice(&palette, cx))
     }
 }
 

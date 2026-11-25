@@ -8,6 +8,8 @@
 //! size_mode = disk
 //! terminal = Terminal
 //! update_check = true
+//! update_checked = 1764072000
+//! latest_release = 26.12.3
 //! access_hint = true
 //! helper_hint = true
 //! column_widths = 380 160
@@ -44,6 +46,10 @@ pub struct Prefs {
     pub terminal: String,
     /// Whether the app checks once a day for a newer release.
     pub update_check: bool,
+    /// When the last check ran, whatever it found.
+    pub update_checked: Option<SystemTime>,
+    /// The newest release tag the last successful check saw, without the `v`.
+    pub latest_release: Option<String>,
     /// Whether a scan with blocked folders offers Full Disk Access.
     pub access_hint: bool,
     /// Whether folders and items only root can reach offer the root helper.
@@ -69,6 +75,8 @@ impl Default for Prefs {
             size_mode: SizeMode::Disk,
             terminal: "Terminal".into(),
             update_check: true,
+            update_checked: None,
+            latest_release: None,
             access_hint: true,
             helper_hint: true,
             column_widths: Vec::new(),
@@ -127,6 +135,15 @@ impl Prefs {
                 }
                 "terminal" if !value.is_empty() => prefs.terminal = value.to_owned(),
                 "update_check" => prefs.update_check = value != "false",
+                "update_checked" => {
+                    prefs.update_checked = value
+                        .parse()
+                        .ok()
+                        .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+                }
+                "latest_release" if !value.is_empty() => {
+                    prefs.latest_release = Some(value.to_owned())
+                }
                 "access_hint" => prefs.access_hint = value != "false",
                 "helper_hint" => prefs.helper_hint = value != "false",
                 "column_widths" => {
@@ -174,6 +191,15 @@ impl Prefs {
             self.access_hint,
             self.helper_hint,
         );
+        if let Some(checked) = self.update_checked {
+            let seconds = checked
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            text.push_str(&format!("update_checked = {seconds}\n"));
+        }
+        if let Some(release) = self.latest_release.as_ref().filter(|r| !r.contains('\n')) {
+            text.push_str(&format!("latest_release = {release}\n"));
+        }
         if !self.column_widths.is_empty() {
             let widths: Vec<String> = self.column_widths.iter().map(f32::to_string).collect();
             text.push_str(&format!("column_widths = {}\n", widths.join(" ")));
@@ -299,6 +325,8 @@ mod tests {
             size_mode: SizeMode::Logical,
             terminal: "Ghostty".into(),
             update_check: false,
+            update_checked: Some(at(1_700_000_000)),
+            latest_release: Some("26.12.3".into()),
             access_hint: false,
             helper_hint: false,
             column_widths: vec![380., 160.5],

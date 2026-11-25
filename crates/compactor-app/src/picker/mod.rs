@@ -384,6 +384,7 @@ impl Render for Picker {
                     .pb(px(8.))
                     .children(rows),
             )
+            .children(crate::update_check::notice(&palette, cx))
             .child(footer(self.error.clone().map(|(_, error)| error), &palette))
     }
 }

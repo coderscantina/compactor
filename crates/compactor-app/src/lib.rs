@@ -22,6 +22,7 @@ pub mod scan_window;
 pub mod settings;
 pub mod theme;
 pub mod ui;
+pub mod update_check;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,7 @@ pub fn run(folders: Vec<PathBuf>) {
             settings::bind(cx);
             basket::init(cx);
             helper_client::init(cx);
+            update_check::start(cx);
             // Asks first when a basket holds items.
             cx.on_action(|_: &Quit, cx| basket::quit(cx));
             cx.on_action(|_: &ChooseFolder, cx| choose_folder(cx));
