@@ -1,5 +1,6 @@
-//! The one-line path bar: the selection's path, size, item count and modified date. The date is
-//! read on demand for the selection only, off the main thread.
+//! The one-line path bar: the selection's path, size, item count and modified date, of the lens's
+//! row while the lens is open. The date is read on demand for the selection only, off the main
+//! thread.
 
 use compactor_scan::{EntryId, Kind, SizeMode, State, Tree};
 use gpui::{
@@ -22,7 +23,7 @@ pub(super) struct Detail {
 
 /// Starts reading the selection's modified date when the selection changed.
 pub(super) fn request(this: &mut ScanWindow, cx: &mut Context<ScanWindow>) {
-    let selected = this.selected_entry();
+    let selected = this.acting_entry();
     if this.detail.id == selected && (selected.is_none() || this.detail.read.is_some()) {
         return;
     }
@@ -67,7 +68,12 @@ pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
         .gap(px(16.))
         .px(px(16.))
         .text_size(TEXT_SM);
-    match this.selected() {
+    let selected = if this.lens_open() {
+        this.lens_selected().map(Row::Entry)
+    } else {
+        this.selected()
+    };
+    match selected {
         Some(Row::Entry(id)) => {
             let Some(entry) = tree.entry(id) else {
                 return bar;

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use compactor_scan::{Entry, EntryId, RuleSet, RulesError, Scan, Tree};
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement, ParentElement, Rgba,
+    AnyElement, App, Context, Div, FocusHandle, InteractiveElement, ParentElement, Rgba,
     StatefulInteractiveElement, Styled, Window, actions, div, px,
 };
 
@@ -177,6 +177,15 @@ impl ScanWindow {
     pub fn set_lens_marker(&mut self, marker: Rc<dyn LensMarker>, cx: &mut Context<Self>) {
         self.reclaimable.marker = Some(marker);
         cx.notify();
+    }
+
+    /// The focus of the lens or the rules view, when one covers the columns.
+    pub(crate) fn lens_focus(&self) -> Option<&FocusHandle> {
+        match &self.reclaimable.overlay {
+            Some(Overlay::Lens(lens)) => Some(&lens.focus),
+            Some(Overlay::Rules(view)) => Some(&view.focus),
+            None => None,
+        }
     }
 
     /// Whether the lens or the rules view covers the columns.

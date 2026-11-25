@@ -96,9 +96,11 @@ impl ScanWindow {
         true
     }
 
-    /// Closes the overlay after it moved the selection, with the keyboard on the columns.
+    /// Closes the overlay after it moved the selection, with the keyboard on the columns, and the
+    /// lens if it covers them.
     pub(super) fn close_overlay_to_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        self.close_lens(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -163,7 +165,8 @@ impl ScanWindow {
             Some(Kind::Find(find)) => find.describe(&self.scan.read(), cx),
             Some(Kind::GoTo(goto)) => goto.describe(cx),
         };
-        format!("{filter}{overlay}")
+        let lens = if self.lens_open() { " lens=open" } else { "" };
+        format!("{filter}{lens}{overlay}")
     }
 }
 

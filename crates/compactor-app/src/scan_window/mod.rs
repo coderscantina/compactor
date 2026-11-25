@@ -545,6 +545,12 @@ impl Render for ScanWindow {
         self.catch_up();
         self.sync_lists();
         self.keep_columns_in_view(window);
+        // The lens hides the columns, so keys sent to their focus would reach nothing.
+        if self.focus.is_focused(window)
+            && let Some(lens) = self.lens_focus()
+        {
+            window.focus(&lens.clone(), cx);
+        }
         path_bar::request(self, cx);
         self.quick_look_follow();
         let palette = theme::palette(cx);
