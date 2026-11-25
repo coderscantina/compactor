@@ -12,7 +12,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | 04 | [Basket](04-basket.md) | 03 | App, Platform | Complete, the Trash finding waits for Mike ([evidence](../evidence/m04-basket.md)) |
 | 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | In progress: marking from the lens into the basket is wired at integration ([evidence](../evidence/m05-reclaimable-rules.md)) |
 | 06 | [Picker, preferences and appearance](06-picker-preferences-and-appearance.md) | 03 | App, Platform | In progress: criteria met on the task branch, a real drag and drop and the binary size cost of the text field wait ([evidence](../evidence/m06-picker-preferences-and-appearance.md)) |
-| 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Planned |
+| 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Complete on its task branch, waiting for integration and Mike's call on the text field's 6.3 MB ([evidence](../evidence/m07-find-palette-and-actions.md)) |
 | 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | Planned |
 | 09 | [Release gate](09-release-gate.md) | 01 to 08 | Core | Planned |
 

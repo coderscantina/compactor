@@ -119,7 +119,7 @@ impl ScanWindow {
         let Some(id) = self.lens().and_then(|lens| lens.selected) else {
             return;
         };
-        self.close_overlay(window, cx);
+        self.close_lens(window, cx);
         self.navigate_to(id, cx);
     }
 
@@ -301,7 +301,6 @@ pub(super) fn render(
                 .on_action(cx.listener(ScanWindow::lens_go))
                 .on_action(cx.listener(ScanWindow::lens_mark))
                 .on_action(cx.listener(ScanWindow::lens_mark_all))
-                .on_action(cx.listener(ScanWindow::dismiss_overlay))
                 .child(header)
                 .child(body),
         )

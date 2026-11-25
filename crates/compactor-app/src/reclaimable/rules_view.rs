@@ -189,7 +189,6 @@ pub(super) fn render(
                 .track_focus(&view.focus)
                 .on_action(cx.listener(ScanWindow::rules_up))
                 .on_action(cx.listener(ScanWindow::rules_down))
-                .on_action(cx.listener(ScanWindow::dismiss_overlay))
                 .child(header)
                 .child(table_head)
                 .child(

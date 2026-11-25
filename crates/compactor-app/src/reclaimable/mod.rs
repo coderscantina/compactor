@@ -24,7 +24,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, actions, div, px,
 };
 
-use crate::actions::{Dismiss, ReclaimableLens};
+use crate::actions::ReclaimableLens;
 use crate::scan_window::{Decoration, ScanWindow, Tag};
 use crate::theme::{Palette, TEXT_SM};
 use crate::ui;
@@ -177,7 +177,7 @@ impl ScanWindow {
     }
 
     /// Whether the lens or the rules view covers the columns.
-    pub fn overlay_open(&self) -> bool {
+    pub fn lens_open(&self) -> bool {
         self.reclaimable.overlay.is_some()
     }
 
@@ -188,7 +188,7 @@ impl ScanWindow {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.reclaimable.overlay, Some(Overlay::Lens(_))) {
-            self.close_overlay(window, cx);
+            self.close_lens(window, cx);
             return;
         }
         let lens = lens::Lens::new(cx);
@@ -236,14 +236,14 @@ impl ScanWindow {
         cx.notify();
     }
 
-    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reclaimable.overlay = None;
+    /// Closes the lens or the rules view and focuses the columns. `false` when neither was open.
+    pub(crate) fn close_lens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.reclaimable.overlay.take().is_none() {
+            return false;
+        }
         window.focus(self.columns_focus(), cx);
         cx.notify();
-    }
-
-    fn dismiss_overlay(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlay(window, cx);
+        true
     }
 
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {

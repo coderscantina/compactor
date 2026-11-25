@@ -1,8 +1,10 @@
 //! Every action of the app and the one key map from `docs/design.md`.
 //!
-//! [`KEY_MAP`] binds the keys, and the footer reads its hints from it. The command palette of
-//! milestone 07 reads the same list. A later milestone that implements an action replaces its
-//! no-op handler and sets the row's hint, it doesn't add a second table.
+//! [`KEY_MAP`] binds the keys, the footer reads its hints from it and the command palette lists
+//! every row. A later milestone that implements an action replaces its no-op handler and sets the
+//! row's hint, it doesn't add a second table: `hint(keys, label, when)` shows it in the footer,
+//! `applies(when)` only tells the palette when it applies. A new row shows in the palette without
+//! further changes.
 //!
 //! Contexts: [`WINDOW`] is the scan window, [`COLUMNS`] the focused columns and [`BASKET`] the
 //! focused basket panel. Single letters bind only in the last two, never in a text field.
@@ -58,15 +60,30 @@ pub struct Binding {
     pub context: Option<&'static str>,
     /// The action's name in the palette and the menus.
     pub label: &'static str,
-    /// Shown in the footer while `when` holds for the selection.
+    /// When the action applies to the selection, and its footer hint. `None` applies always and
+    /// shows no hint.
     pub hint: Option<Hint>,
 }
 
+impl Binding {
+    /// Whether the action applies to the selection. The palette shows the others disabled.
+    pub fn applies(&self, selection: Selection) -> bool {
+        self.hint
+            .as_ref()
+            .is_none_or(|hint| hint.when.holds(selection))
+    }
+}
+
 pub struct Hint {
+    pub when: When,
+    /// Shown in the footer while `when` holds. `None` keeps the action out of the footer.
+    pub footer: Option<Footer>,
+}
+
+pub struct Footer {
     /// Key glyphs, such as `↑↓` or `⌘I`.
     pub keys: &'static str,
     pub label: &'static str,
-    pub when: When,
 }
 
 /// When a footer hint applies.
@@ -83,13 +100,16 @@ pub enum When {
     Basket,
 }
 
-/// What the footer knows about the selection.
+/// What the footer knows about the selection and the focus.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Selection {
     pub folder: bool,
     pub nested: bool,
     pub entry: bool,
     pub basket: bool,
+    /// The columns have the keyboard. Hints of bindings in [`COLUMNS`] show only then, so a
+    /// focused text field hides the single-letter keys.
+    pub columns: bool,
 }
 
 impl When {
@@ -109,7 +129,15 @@ fn new<A: Action + Default>() -> Box<dyn Action> {
 }
 
 const fn hint(keys: &'static str, label: &'static str, when: When) -> Option<Hint> {
-    Some(Hint { keys, label, when })
+    Some(Hint {
+        when,
+        footer: Some(Footer { keys, label }),
+    })
+}
+
+/// When an action applies, for an action without a footer hint.
+const fn applies(when: When) -> Option<Hint> {
+    Some(Hint { when, footer: None })
 }
 
 /// The key map, in the order the footer shows its hints.
@@ -163,13 +191,12 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Toggle space on disk and logical size",
         hint: hint("⌘I", "Size mode", When::Always),
     },
-    // milestone 07: hint("⌘K", "Commands", When::Always)
     Binding {
         action: new::<CommandPalette>,
         keys: &["cmd-k"],
         context: Some(WINDOW),
         label: "Command palette",
-        hint: None,
+        hint: hint("⌘K", "Commands", When::Always),
     },
     Binding {
         action: new::<FocusBasket>,
@@ -220,39 +247,34 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Rescan the whole window",
         hint: None,
     },
-    // milestone 07
     Binding {
         action: new::<QuickLook>,
         keys: &["y"],
         context: Some(COLUMNS),
         label: "Quick Look",
-        hint: None,
+        hint: hint("Y", "Quick Look", When::Entry),
     },
-    // milestone 07
     Binding {
         action: new::<QuickLook>,
         keys: &["cmd-y"],
         context: Some(WINDOW),
         label: "Quick Look",
-        hint: None,
+        hint: applies(When::Entry),
     },
-    // milestone 07
     Binding {
         action: new::<FilterColumn>,
         keys: &["/"],
         context: Some(COLUMNS),
         label: "Filter the column",
-        hint: None,
+        hint: hint("/", "Filter", When::Always),
     },
-    // milestone 07
     Binding {
         action: new::<FindInScan>,
         keys: &["cmd-f"],
         context: Some(WINDOW),
         label: "Find in the scan",
-        hint: None,
+        hint: hint("⌘F", "Find", When::Always),
     },
-    // milestone 07
     Binding {
         action: new::<GoToPath>,
         keys: &["cmd-shift-g"],
@@ -260,31 +282,27 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Go to path",
         hint: None,
     },
-    // milestone 07
     Binding {
         action: new::<RevealInFinder>,
         keys: &["cmd-r"],
         context: Some(WINDOW),
         label: "Reveal in Finder",
-        hint: None,
+        hint: applies(When::Entry),
     },
-    // milestone 07
     Binding {
         action: new::<OpenInTerminal>,
         keys: &["cmd-t"],
         context: Some(WINDOW),
         label: "Open in terminal",
-        hint: None,
+        hint: applies(When::Entry),
     },
-    // milestone 07
     Binding {
         action: new::<CopyPath>,
         keys: &["cmd-c"],
         context: Some(WINDOW),
         label: "Copy path",
-        hint: None,
+        hint: applies(When::Entry),
     },
-    // milestone 07
     Binding {
         action: new::<CopyColumnSummary>,
         keys: &["cmd-shift-c"],
@@ -299,7 +317,7 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Reclaimable lens",
         hint: hint("⌘L", "Reclaimable", When::Always),
     },
-    // milestone 07: closes the palette or dialog, then the filter, then the lens
+    // Closes the palette or dialog, then the filter. Milestone 05 adds the lens after them.
     Binding {
         action: new::<Dismiss>,
         keys: &["escape"],
@@ -387,12 +405,14 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// The footer hints that apply to the selection, in key map order.
-pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Hint> {
+/// The footer hints that apply to the selection and the focus, in key map order.
+pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Footer> {
     KEY_MAP
         .iter()
+        .filter(move |binding| selection.columns || binding.context != Some(COLUMNS))
         .filter_map(|binding| binding.hint.as_ref())
         .filter(move |hint| hint.when.holds(selection))
+        .filter_map(|hint| hint.footer.as_ref())
 }
 
 #[cfg(test)]
@@ -421,15 +441,27 @@ mod tests {
     #[test]
     fn footer_hints_follow_the_selection() {
         let labels = |selection| hints(selection).map(|hint| hint.label).collect::<Vec<_>>();
+        let columns = Selection {
+            columns: true,
+            ..Selection::default()
+        };
         assert_eq!(
-            labels(Selection::default()),
-            ["Move", "Size mode", "Reclaimable"]
+            labels(columns),
+            [
+                "Move",
+                "Size mode",
+                "Commands",
+                "Filter",
+                "Find",
+                "Reclaimable"
+            ]
         );
         let nested_folder = Selection {
             folder: true,
             nested: true,
             entry: true,
-            basket: false,
+            columns: true,
+            ..Selection::default()
         };
         assert_eq!(
             labels(nested_folder),
@@ -440,12 +472,17 @@ mod tests {
                 "Mark",
                 "Rescan",
                 "Size mode",
+                "Commands",
+                "Quick Look",
+                "Filter",
+                "Find",
                 "Reclaimable"
             ]
         );
         let filled = Selection {
             entry: true,
             basket: true,
+            columns: true,
             ..Selection::default()
         };
         assert_eq!(
@@ -455,10 +492,23 @@ mod tests {
                 "Mark",
                 "Rescan",
                 "Size mode",
+                "Commands",
                 "Basket",
                 "Review",
+                "Quick Look",
+                "Filter",
+                "Find",
                 "Reclaimable"
             ]
+        );
+        // A text field has the keyboard: no single-letter keys.
+        let field = Selection {
+            columns: false,
+            ..nested_folder
+        };
+        assert_eq!(
+            labels(field),
+            ["Size mode", "Commands", "Find", "Reclaimable"]
         );
     }
 }

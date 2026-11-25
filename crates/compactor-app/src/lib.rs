@@ -9,6 +9,7 @@ pub mod basket;
 pub mod control;
 pub mod format;
 pub mod fs_ops;
+pub mod fuzzy;
 pub mod picker;
 pub mod platform;
 pub mod prefs;
