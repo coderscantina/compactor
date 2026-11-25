@@ -1,0 +1,37 @@
+# Compactor agent guide
+
+Compactor is a native macOS app (Rust, gpui) that shows where disk space goes and removes what the user marks. It is for people who run out of space, developers first, and is an open source (MIT) replacement for OmniDiskSweeper. Bundle identifier `com.coderscantina.compactor`.
+
+## Start here
+
+Read [docs/README.md](docs/README.md) and follow its reading order. The technical briefing owns scope, the milestone index owns sequence and status, and the development workflow owns how you take, change and hand back work. Read [docs/STATUS.md](docs/STATUS.md) before starting.
+
+## Rules that apply to every task
+
+- Work from an assigned milestone or brief. Before editing, state the files you own, the interface you consume, the behavior you add and the check that proves it.
+- Stay inside your file ownership. Changes to shared files (workspace `Cargo.toml`, the contracts, design tokens, the built-in rule list, the key map) go to their owner as a request.
+- Deleting is tested on generated trees in a temp directory only. Never apply a basket, call the trash or the helper's delete request on Mike's real files. Scanning real folders is fine, it only reads.
+- Never install or register the root helper on Mike's machine without his go. It asks for an admin password.
+- Scope changes, relaxed targets and anything touching privacy, signing or the helper's request list go to Mike. Routine choices inside the contract are yours.
+- A subagent in its own worktree commits its checked task to its task branch. Everything else waits until Mike asks for a commit.
+- Hand back with the [completion report](docs/development-workflow.md#completion-report).
+
+## Checks
+
+Once milestone 01 scaffolds the workspace, run the checks for the paths you changed. Milestone 01 writes the commands here.
+
+Documentation names a command only after the code adds it.
+
+## Demo
+
+Filled in once the app runs: build command, data source (a read-only scan of a real folder, and the generated tree for anything that deletes). The `demo` skill reads this section.
+
+## Gotchas
+
+One line for each trap that cost an agent time and that no config reveals.
+
+- gpui comes from the crates.io `gpui-pre` snapshot, as in Shot Studio. Adding gpui from Zed git next to a component library builds a second, incompatible gpui.
+
+## Writing
+
+Plain words, sentence case headings, straight quotes, no em dashes. Gitmoji commits with a lowercase plain-language subject, for example `✨ count hard-linked files once per scan`.

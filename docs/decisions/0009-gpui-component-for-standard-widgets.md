@@ -1,0 +1,31 @@
+# 0009: gpui-component for standard widgets
+
+Status: Adopted by Mike on 2026-11-25
+
+## Problem
+
+The app needs text inputs (filter, go to path, palette), dialogs, switches and a settings page. gpui ships none of them. Mike adopted the recommendation below after the kickoff.
+
+## Constraints
+
+- Binary size is a product requirement.
+- Shot Studio already uses `gpui-pre =0.3.11` with `gpui-component =0.9.0` and restyles it with its own tokens. On 2026-11-25 crates.io lists gpui 0.2.2 and gpui-component 0.11.0.
+- gpui-component decides which gpui snapshot can be used. A second gpui in the build is incompatible.
+
+## Choice
+
+Use gpui-component for inputs, dialogs, switches, menus and the settings page, on the same pins as Shot Studio unless milestone 01 finds a newer pair that builds. The columns, bars and basket list stay custom elements on raw gpui.
+
+## Rejected alternatives
+
+- **Raw gpui only**: the smallest binary, but a text input with selection, IME and clipboard is weeks of work that Shot Studio already avoided.
+- **Copying the few widgets needed into the repo**: a fork to maintain.
+
+## Consequences
+
+- Milestone 01 measures what gpui-component adds to the release binary and reports it. If it is more than Mike accepts, the choice comes back to him with the number.
+- Upgrades of gpui and gpui-component move together.
+
+## Affected contracts
+
+[Design](../design.md), [sources/manifest.json](../../sources/manifest.json).
