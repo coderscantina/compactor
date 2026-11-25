@@ -265,7 +265,9 @@ impl Walk<'_> {
         {
             listing.clear();
             for raw in &entries {
-                listing.push(raw.name.as_bytes(), raw.meta());
+                if listing.push(raw.name.as_bytes(), raw.meta()).is_err() {
+                    break;
+                }
             }
             self.insert(work, listing, walk, false);
             return;

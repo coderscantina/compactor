@@ -59,11 +59,18 @@ impl Listing {
         self.entries.is_empty()
     }
 
-    pub fn push(&mut self, name: &[u8], meta: Meta) {
-        let start = u32::try_from(self.names.len()).expect("a listing holds less than 4 GB");
-        let len = u16::try_from(name.len()).expect("a name is shorter than 64 KB");
+    /// Adds an entry. Fails when the names would pass 4 GB, or a name 64 KB, which the offsets
+    /// can't hold. Nothing panics here: the root helper lists directories with this code.
+    pub fn push(&mut self, name: &[u8], meta: Meta) -> io::Result<()> {
+        let (Ok(start), Ok(len)) = (u32::try_from(self.names.len()), u16::try_from(name.len()))
+        else {
+            return Err(io::Error::other(
+                "the directory lists too many or too long names",
+            ));
+        };
         self.names.extend_from_slice(name);
         self.entries.push((start, len, meta));
+        Ok(())
     }
 
     pub fn get(&self, index: usize) -> (&[u8], &Meta) {
@@ -161,7 +168,7 @@ impl BulkReader {
             };
             rest = &rest[len as usize..];
             if let Some((name, meta)) = parse(entry) {
-                listing.push(name, meta);
+                listing.push(name, meta)?;
             }
         }
         Ok(count)
@@ -374,6 +381,24 @@ mod tests {
             assert_eq!(meta.state, State::Ok);
             assert_eq!(stat(&path, false).unwrap(), meta, "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_listing_past_its_offsets_fails_instead_of_panicking() {
+        let mut listing = Listing::default();
+        let meta = Meta {
+            kind: Kind::File,
+            state: State::Ok,
+            nlink: 1,
+            dev: 0,
+            ino: 0,
+            disk: 0,
+            logical: 0,
+            rule: None,
+        };
+        assert!(listing.push(&vec![b'a'; 70_000], meta).is_err());
+        assert!(listing.push(b"a", meta).is_ok());
+        assert_eq!(listing.len(), 1);
     }
 
     #[test]
