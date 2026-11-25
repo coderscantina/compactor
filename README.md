@@ -18,7 +18,7 @@ A native macOS app that shows where disk space goes and removes what you mark. S
 </div>
 
 > [!NOTE]
-> Compactor is in development and there is no release yet. Everything described below is built and runs from source. The root helper is built but has not been through its test as root, and the first release still waits for the release gate.
+> Compactor is close to its first release. Everything described below is built and runs from source. The root helper has not yet been through its test as root, which happens in the release pass.
 
 Your disk is full, and you want to know why in the next ten seconds. Compactor scans a drive or a folder, lists the biggest things first, and lets you walk down into them without lifting your hands from the keyboard. Mark what you don't need, check the preview, apply.
 
@@ -61,7 +61,9 @@ One key map, shown in the command palette and in the footer of every window. Sin
 | `Cmd+L` | Reclaimable lens |
 | `Cmd+N` | Show the picker |
 | `Cmd+O` | Choose a folder to scan |
-| Esc | Close the topmost thing: palette or dialog, then filter, then lens |
+| `Cmd+Shift+Right`, `Cmd+Shift+Left` | Widen or narrow the focused column |
+| `?` | Show every key |
+| Esc | Close the topmost thing: keys card, palette or dialog, then lens, then filter |
 
 The map is in the [design doc](docs/design.md#key-map).
 
@@ -94,17 +96,23 @@ Some folders stay blocked even then, because root or another user owns them. For
 
 - Nothing is installed at first launch. The app offers the helper after a scan that hit folders Full Disk Access doesn't cover, and enabling it shows one admin password prompt.
 - The helper answers two requests: read a directory's entries, and delete the paths you applied in the basket. It never returns file contents.
-- Deleting through the helper is permanent, and the basket preview says so.
+- Deleting through the helper is permanent, and the basket preview says so. Every Apply that holds root-owned items asks for an administrator's password or Touch ID once, as `sudo` would. Removing your own files never asks.
 - It accepts connections only from the signed Compactor app, refuses protected paths such as `/System` and the volume root, and exits when idle.
-- A switch in settings removes it. Deleting the app leaves nothing running.
+- A switch in settings removes it, which asks for the password once more to remove its entry from the authorization database. Deleting the app leaves nothing running.
 
 The helper's request list is closed on purpose. The details are in the [helper protocol](docs/contracts/helper-protocol.md) and the [decision record](docs/decisions/0003-permissions-and-root-helper.md).
 
 ## Install
 
-There is no release yet. The first one will be a signed and notarized DMG on [GitHub Releases](https://github.com/coderscantina/compactor/releases) and a Homebrew cask, for macOS 14 or newer. Nothing is published to crates.io.
+Compactor needs macOS 14 or newer and runs on Apple Silicon and Intel. Download the signed and notarized DMG from [GitHub Releases](https://github.com/coderscantina/compactor/releases), or install it with Homebrew:
 
-The app checks for the latest release at most once a day and shows a quiet notice with a link. The check sends nothing about you or your disk, and you can switch it off.
+```sh
+brew install coderscantina/tap/compactor
+```
+
+`brew uninstall compactor` also removes the root helper's registration. Nothing is published to crates.io.
+
+The app asks GitHub for the latest release at most once a day and, if there is a newer one, shows a quiet line with a download link in the picker and in settings. The request is one HTTPS call to the GitHub API and carries nothing about you or your disk. A switch in settings turns it off, and then no request is made.
 
 ## Build from source
 
@@ -124,7 +132,7 @@ scripts/bundle.sh                               # builds dist/Compactor.app, sig
 
 The plan is nine milestones: contracts and workspace, the scanner, the scan window, the basket, reclaimable rules, the picker and preferences, find and the palette, the root helper, and a release gate. The [milestone index](docs/milestones/README.md) shows the order and the current status of each.
 
-First measurements on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, and the first rows are on screen within a few milliseconds. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
+Measured on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, the first rows are on screen within a few milliseconds, and the scan holds 52 to 71 MB per million entries. The targets are first rows within 100 ms, at most 100 MB per million entries and an app binary of at most 20 MB per architecture. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
 
 Out of scope for the first release: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
 
