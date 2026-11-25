@@ -113,6 +113,14 @@ if [ -f "$PACKAGING/$HELPER_PLIST" ] && install_bin "$HELPER" "$app/Contents/Mac
   cp "$PACKAGING/$HELPER_PLIST" "$app/Contents/Library/LaunchDaemons/"
 fi
 
+# Debug code never ships. The control channel (the app's `control` feature) is the only code
+# that reads COMPACTOR_CONTROL, so the name in a binary means the feature was on.
+for bin in "$app/Contents/MacOS/"*; do
+  if LC_ALL=C grep -qaF COMPACTOR_CONTROL "$bin"; then
+    fail "$bin has the control channel. Build without --features control."
+  fi
+done
+
 # Ad hoc without --sign: the app launches locally, Gatekeeper still treats it as unsigned.
 identity=-
 timestamp=--timestamp=none

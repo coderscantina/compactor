@@ -1,6 +1,7 @@
-//! A debug control channel for agents and the keyboard walk: with `COMPACTOR_CONTROL=1` the app
-//! listens on the Unix socket `$TMPDIR/compactor-<pid>.sock` (user only, removed on quit) and
-//! doesn't bring itself to the front. Each request is one line of words, answered by one line
+//! A debug control channel for agents and the keyboard walk, compiled only with the `control`
+//! feature, which no shipped build has. With `COMPACTOR_CONTROL=1` the app listens on the Unix
+//! socket `$TMPDIR/compactor-<pid>.sock` (user only, removed on quit) and doesn't bring itself
+//! to the front. Each request is one line of words, answered by one line
 //! that starts with `ok` or `error`:
 //!
 //! - `windows`: `ok` and one `<id>:<title>` per window.

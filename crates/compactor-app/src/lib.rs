@@ -1,11 +1,13 @@
 //! The Compactor app: the picker, scan windows and settings on gpui. `main.rs` parses the
 //! command line and calls [`run`].
 //!
-//! With `COMPACTOR_CONTROL=1` the app also takes requests on a socket, see [`control`].
+//! Built with the `control` feature and run with `COMPACTOR_CONTROL=1`, the app also takes
+//! requests on a socket, see `control`. Builds that ship leave the feature off.
 
 pub mod access_hint;
 pub mod actions;
 pub mod basket;
+#[cfg(feature = "control")]
 pub mod control;
 pub mod format;
 pub mod fs_ops;
@@ -59,7 +61,12 @@ pub fn run(folders: Vec<PathBuf>) {
                 }
             })
             .detach();
-            if control::enabled() {
+            #[cfg(feature = "control")]
+            let controlled = control::enabled();
+            #[cfg(not(feature = "control"))]
+            let controlled = false;
+            #[cfg(feature = "control")]
+            if controlled {
                 control::listen(cx);
             }
             if folders.is_empty() {
@@ -73,7 +80,7 @@ pub fn run(folders: Vec<PathBuf>) {
             if cx.windows().is_empty() {
                 cx.quit();
             }
-            if !control::enabled() {
+            if !controlled {
                 cx.activate(true);
             }
         });

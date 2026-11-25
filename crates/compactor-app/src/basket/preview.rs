@@ -23,10 +23,12 @@ use super::model::Destination;
 use super::panel::BasketPanel;
 use super::parts::{self, Tone};
 use super::{Cancel, Confirm, DIALOG, Dialogue, EmptyTrash, OpenTrash, TogglePermanent};
+#[cfg(feature = "control")]
+use crate::control;
 use crate::fs_ops::{self, Access};
 use crate::scan_window::ScanWindow;
 use crate::theme::{self, BASKET_ROW_HEIGHT, Palette, TEXT_SM};
-use crate::{control, format, ui};
+use crate::{format, ui};
 
 /// Where an item goes: the root helper always deletes for good.
 fn destination(chosen: Destination, access: Access) -> Destination {
@@ -282,6 +284,7 @@ impl Preview {
                 apply::plan(panel.basket(), |path| self.access(path), helper.is_some());
             (jobs, skipped, panel.root().to_path_buf())
         };
+        #[cfg(feature = "control")]
         if control::enabled() && !control::may_delete_in(&root) {
             self.stage = Stage::Result(Report {
                 refused: Some(

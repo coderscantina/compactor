@@ -23,11 +23,16 @@ gpui-component = { workspace = true }
 async-channel = "2.5"
 # localtime_r and strftime for the modified date in the path bar.
 libc = { workspace = true }
-# The window number `screencapture` needs, for the debug control channel. Same versions as gpui.
 objc2 = "0.6.5"
-raw-window-handle = "0.6.2"
+# The window number `screencapture` needs, for the debug control channel. Same version as gpui.
+raw-window-handle = { version = "0.6.2", optional = true }
 # NSFileManager for the picker's mounted volumes and the basket's move to the Trash. The version gpui already builds.
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
+
+[features]
+# The debug control channel of `src/control.rs`, for agents driving the app. Off in every build
+# that ships: scripts/bundle.sh builds without it and fails if a bundled binary has it.
+control = ["dep:raw-window-handle"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
