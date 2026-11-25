@@ -6,8 +6,9 @@ This contract owns what the root helper may do. It is the only part of Compactor
 
 - The helper is a launchd daemon inside the app bundle, registered with `SMAppService`. Nothing is registered at first launch.
 - The app offers it when a scan ends with blocked directories that Full Disk Access doesn't explain, or when a basket holds items the user can't remove. Enabling it shows one system admin prompt.
+- The app registers it only when its bundle's real path is inside `/Applications`: not translocated, not on a disk image, not in a build folder. Elsewhere the offer strip and settings say "Move Compactor to the Applications folder to enable the helper", and the switch can only turn it off.
 - launchd starts the helper when the app connects and the helper exits 10 seconds after its last request.
-- The plist sets a `SpawnConstraint` on the team id and the identifier `com.coderscantina.compactor.helper`, so launchd never runs another binary swapped into the bundle.
+- The plist sets a `SpawnConstraint` on the team id, the identifier `com.coderscantina.compactor.helper` and the helper's cdhash per architecture (`cdhash` with `$in`, written by `scripts/bundle.sh` after signing the helper and before sealing the app), so launchd never runs another binary swapped into the bundle, an older signed helper included.
 - Settings has a switch that unregisters it. Deleting the app leaves nothing running.
 
 ## Trust

@@ -6,7 +6,9 @@
      connects to the Mach service, and the helper exits after 10 seconds without a request.
      SpawnConstraint makes launchd run only a helper signed by the coderscantina team as
      com.coderscantina.compactor.helper, so a binary swapped into the bundle never runs as root.
-     The team id is the one in crates/compactor-helper/src/trust.rs. -->
+     scripts/bundle.sh adds the signed helper's cdhash per architecture ("cdhash", "$in"), so an
+     older signed helper doesn't run either. The team id is the one in
+     crates/compactor-helper/src/trust.rs. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>

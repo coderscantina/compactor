@@ -15,7 +15,7 @@
 # The app is not sandboxed and has no entitlements (packaging/macos/entitlements.plist).
 # The root helper is built with the app. compactor-helper goes to Contents/MacOS next to the app
 # and its launchd plist to Contents/Library/LaunchDaemons, signed under its own identifier before
-# the app.
+# the app, with its cdhash added to the plist's spawn constraint.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -135,10 +135,25 @@ if $sign; then
   timestamp=--timestamp
 fi
 
-# Nested code first: codesign seals the bundle over the signed helper.
+# Nested code first: codesign seals the bundle over the signed helper. Then the helper's cdhash
+# of each architecture goes into its spawn constraint, so launchd runs only this build of the
+# helper, never an older signed one copied into the bundle. The app's signature seals the
+# plist afterwards.
 if $has_helper; then
   codesign --force "$timestamp" --options runtime --identifier "$HELPER_ID" \
     --sign "$identity" "$app/Contents/MacOS/$HELPER"
+  daemon_plist="$app/Contents/Library/LaunchDaemons/$HELPER_PLIST"
+  plutil -insert SpawnConstraint.cdhash -dictionary "$daemon_plist"
+  plutil -insert "SpawnConstraint.cdhash.\$in" -array "$daemon_plist"
+  for triple in "${triples[@]}"; do
+    arch=${triple%%-*}
+    [ "$arch" = aarch64 ] && arch=arm64
+    cdhash=$(codesign -dvvv --arch "$arch" "$app/Contents/MacOS/$HELPER" 2>&1 | sed -n 's/^CDHash=//p')
+    [ -n "$cdhash" ] || fail "no cdhash for the $arch helper"
+    plutil -insert "SpawnConstraint.cdhash.\$in" -data "$(xxd -r -p <<<"$cdhash" | base64)" \
+      -append "$daemon_plist"
+  done
+  plutil -lint -s "$daemon_plist"
 fi
 codesign --force "$timestamp" --options runtime \
   --entitlements "$PACKAGING/entitlements.plist" --sign "$identity" "$app"

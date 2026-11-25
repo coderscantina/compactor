@@ -96,8 +96,11 @@ start() {
   local constraint=
   if [ "${1:-}" = constrained ]; then
     constraint="<key>SpawnConstraint</key><dict><key>team-identifier</key><string>$TEAM_ID</string><key>signing-identifier</key><string>$HELPER_ID</string>"
+    # As bundle.sh writes it: one cdhash per architecture, here the build and a made-up one.
     if [ -n "${2:-}" ]; then
-      constraint+="<key>cdhash</key><data>$(xxd -r -p <<<"$2" | base64)</data>"
+      constraint+="<key>cdhash</key><dict><key>\$in</key><array>"
+      constraint+="<data>$(xxd -r -p <<<"$2" | base64)</data>"
+      constraint+="<data>$(head -c 20 /dev/zero | base64)</data></array></dict>"
     fi
     constraint+="</dict>"
   fi
