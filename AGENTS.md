@@ -31,6 +31,8 @@ Documentation names a command only after the code adds it.
 - Data: a read-only scan of a real folder such as `$HOME/Development`, or the generated trees in `$HOME/.cache/compactor-fixtures` (`scripts/fixtures.sh all`). The million-entry tree is `capacity`. Anything that deletes runs on generated trees only.
 - Driving it from a terminal: `COMPACTOR_CONTROL=1` prints a socket path on stderr. Send one line per request (`windows`, `keys <id> j l cmd-i`, `size <id> 720 420`, `appearance dark`, `state <id>`, `screenshot <id> <file.png>`), for example with a few lines of Python over `AF_UNIX`. The requests are documented in `crates/compactor-app/src/control.rs`.
 
+- Scanner benchmark: `cargo run --release -p compactor-scan --example bench -- <path>` prints timings, memory and totals, never file names. Use the capacity fixture, or a real folder read-only.
+
 ## Gotchas
 
 One line for each trap that cost an agent time and that no config reveals.
@@ -38,6 +40,9 @@ One line for each trap that cost an agent time and that no config reveals.
 - gpui comes from the crates.io `gpui-pre` snapshot, as in Shot Studio. Adding gpui from Zed git next to a component library builds a second, incompatible gpui.
 - APFS only leaves a hole in a sparse file when the file is larger than 16 MiB. Smaller "sparse" test files are fully allocated.
 - `/` and `/System/Volumes/Data` share one device id and `/Users` is the same inode in both. See the boundaries in the scan model.
+- Only `ATTR_DIR_MOUNTSTATUS` tells a mount point from its parent: `/System/Volumes/Data`, `/dev` and autofs mounts report the device id of the directory they sit in.
+- Worktrees that share `CARGO_TARGET_DIR` overwrite each other's `compactor-scan` artifacts, because Cargo hashes the workspace-relative path. When two worktrees change the same crate, give each its own target directory, or tests run the other worktree's code.
+- `pti_resident_size` undercounts under memory pressure, because macOS compresses idle pages. Measure memory with `ri_phys_footprint` from `proc_pid_rusage`, as the bench does.
 
 ## Writing
 

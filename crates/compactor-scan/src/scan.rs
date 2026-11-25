@@ -6,15 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::source::DirSource;
 use crate::tree::{EntryId, Tree};
-use crate::volume::Volume;
 use crate::walk;
 
 /// Progress notifications are sent at most this often.
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(16);
+pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Default)]
 pub struct ScanOptions {
@@ -47,15 +46,15 @@ struct Job {
     epoch: u64,
 }
 
-/// A scan of one root: the tree and the background thread that fills it.
+/// A scan of one root: the tree and the background threads that fill it.
 ///
-/// Locking rule: the scanner takes the write lock once per directory to insert its entries and
-/// never holds it during I/O. Readers take [`Scan::read`] for one frame's work and drop it before
+/// Locking rule: the scanner takes the write lock once per directory to insert its entries (once
+/// per 4,096 entries for larger directories) and never holds it during I/O. Readers take [`Scan::read`] for one frame's work and drop it before
 /// the frame ends, never across an await. The tree is consistent whenever a reader gets the lock.
 /// Removing entries after a delete may happen while a job runs. Entries the job would have
 /// added below a removed directory are dropped.
 ///
-/// Dropping the scan cancels its jobs and joins the thread.
+/// Dropping the scan cancels its jobs and joins its threads.
 pub struct Scan {
     tree: Arc<RwLock<Tree>>,
     jobs: Option<mpsc::Sender<Job>>,
@@ -65,8 +64,8 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Starts a full scan of `root`, a directory, on a background thread. `on_event` is called on
-    /// that thread. Returns the scan and the id of the initial job.
+    /// Starts a full scan of `root`, a directory, on background threads. `on_event` is called on
+    /// the scan's job thread, never on two threads. Returns the scan and the id of the initial job.
     pub fn start(
         root: impl Into<PathBuf>,
         options: ScanOptions,
@@ -78,11 +77,8 @@ impl Scan {
             return Err(io::ErrorKind::NotADirectory.into());
         }
         let dev = std::os::unix::fs::MetadataExt::dev(&metadata);
-        let tree = Arc::new(RwLock::new(Tree::new(
-            root.as_os_str(),
-            dev,
-            Volume::of(&root).ok(),
-        )));
+        // The root job reads the volume figures beside the walk.
+        let tree = Arc::new(RwLock::new(Tree::new(root.as_os_str(), dev, None)));
         let epoch = Arc::new(AtomicU64::new(0));
         let (jobs, queue) = mpsc::channel::<Job>();
         let worker = {
@@ -96,15 +92,11 @@ impl Scan {
                         let outcome = if cancelled() {
                             Outcome::Cancelled
                         } else {
-                            let mut last = None::<Instant>;
-                            let mut progress = || {
-                                if last.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL) {
-                                    last = Some(Instant::now());
-                                    on_event(Event::Progress { job: job.id });
-                                }
-                            };
+                            let mut progress = || on_event(Event::Progress { job: job.id });
                             walk::rescan(&tree, job.target, &options, &cancelled, &mut progress)
                         };
+                        // In place and in microseconds: realloc gives back the tail.
+                        write(&tree).shrink_to_fit();
                         on_event(Event::Done {
                             job: job.id,
                             outcome,

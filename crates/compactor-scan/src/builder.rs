@@ -40,7 +40,9 @@ impl TreeBuilder {
     /// Sets the volume figures. With `mount_point` equal to the root, the tree reports "Not
     /// accounted for".
     pub fn volume(mut self, volume: Volume) -> Self {
-        self.tree.set_volume(Some(volume));
+        let root = self.tree.entry(self.tree.root()).expect("the root").name();
+        let volume_root = Path::new(root) == volume.mount_point;
+        self.tree.set_volume(Some(volume), volume_root);
         self
     }
 
