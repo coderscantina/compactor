@@ -10,13 +10,16 @@
 //! - `type <id> <text>`: types the rest of the line into the window, one keystroke per
 //!   character, as into a focused text field.
 //! - `size <id> <width> <height>`: resizes the window's content.
+//! - `mouse <id> down|up|move|drag <x> <y> [clicks]`: sends a left-button mouse event at that
+//!   point of the window; `drag` is a move with the button held, `clicks` the click count.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
 //! - `accent orange|amber|emerald|cyan`: sets the accent for this run, without saving it.
 //! - `picker`, `settings`: shows that window and answers with its id.
 //! - `scan <path>`: scans a folder as the picker does, or brings its window forward.
-//! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection, the
-//!   open overlay with its text and results, the column filter and find's latency; or the
-//!   picker's or the settings window's state.
+//! - `state <id>`: the scan window's columns and their widths, focus, size mode, running jobs,
+//!   whether the keys card is open and the selection, the open overlay with its text and
+//!   results, the column filter and find's latency; or the picker's or the settings window's
+//!   state.
 //! - `basket <id>`: the basket's count, total, permanent switch, preview stage and items.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
 //!
@@ -33,7 +36,10 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, App, AppContext, Keystroke, Modifiers, Window, px, size};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px, size,
+};
 use gpui_component::Root;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -159,6 +165,18 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
             }),
             _ => Err("size takes a width and a height".into()),
         },
+        ["mouse", id, kind, x, y, rest @ ..] => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) => {
+                let clicks = rest.first().and_then(|n| n.parse().ok()).unwrap_or(1);
+                mouse_event(kind, point(px(x), px(y)), clicks).and_then(|event| {
+                    in_window(id, cx, |window, cx| {
+                        window.dispatch_event(event, cx);
+                        String::new()
+                    })
+                })
+            }
+            _ => Err("mouse takes a kind, x and y".into()),
+        },
         ["appearance", name] => appearance(name).map(|appearance| {
             theme::set_appearance(appearance, cx);
             String::new()
@@ -215,6 +233,36 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
         _ => Err(format!("unknown request: {}", words.join(" "))),
     };
     let _ = reply.send(answer);
+}
+
+fn mouse_event(
+    kind: &str,
+    position: Point<Pixels>,
+    click_count: usize,
+) -> Result<PlatformInput, String> {
+    let modifiers = Modifiers::default();
+    let button = MouseButton::Left;
+    Ok(match kind {
+        "down" => PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        }),
+        "up" => PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        }),
+        "move" | "drag" => PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: (kind == "drag").then_some(button),
+            modifiers,
+        }),
+        _ => return Err(format!("no mouse event {kind}")),
+    })
 }
 
 fn appearance(name: &str) -> Result<Appearance, String> {
