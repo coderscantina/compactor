@@ -78,18 +78,45 @@ fn child(tree: &Tree, dir: EntryId, name: &OsStr) -> Option<EntryId> {
     folded
 }
 
-/// The entry at `path`. A relative path starts at the scan's root.
+/// `path` with its longest existing ancestor made canonical, so `/tmp/x` reads as
+/// `/private/tmp/x` whether or not `x` exists. The scan's own root is canonical.
+fn canonical_prefix(path: &Path) -> PathBuf {
+    let lexical: PathBuf = std::iter::once(OsStr::new("/"))
+        .chain(normal(path))
+        .collect();
+    let mut tail = Vec::new();
+    let mut head = lexical.as_path();
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            return tail.iter().rev().fold(real, |path, name| path.join(name));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name);
+                head = parent;
+            }
+            _ => return lexical,
+        }
+    }
+}
+
+/// The entry at `path`. A relative path starts at the scan's root. A path that reads as outside
+/// the root is tried again with its existing part canonical, for firmlinked spellings such as
+/// `/tmp`, `/var` and `/etc`.
 pub fn resolve(tree: &Tree, path: &Path) -> Result<EntryId, Miss> {
     let root_path = tree.path(tree.root()).unwrap_or_default();
-    let full = root_path.join(path);
+    let root_parts = normal(&root_path);
+    let mut full = root_path.join(path);
+    if !normal(&full).starts_with(&root_parts) {
+        full = canonical_prefix(&full);
+    }
     let parts = normal(&full);
-    let depth = normal(&root_path).len();
-    if !parts.starts_with(&normal(&root_path)) {
+    if !parts.starts_with(&root_parts) {
         return Err(Miss::Outside);
     }
     let mut id = tree.root();
     let mut folder = root_path.clone();
-    for name in &parts[depth..] {
+    for name in &parts[root_parts.len()..] {
         id = child(tree, id, name).ok_or_else(|| Miss::Missing {
             folder: folder.clone(),
             name: name.to_string_lossy().into_owned(),
@@ -414,6 +441,21 @@ mod tests {
                 name: "Nope".into()
             })
         );
+    }
+
+    #[test]
+    fn firmlinked_spellings_find_the_canonical_scan() {
+        for (typed, root) in [
+            ("/tmp", "/private/tmp"),
+            ("/var/log", "/private/var/log"),
+            ("/etc", "/private/etc"),
+        ] {
+            let tree = TreeBuilder::new(root).file("a/b.txt", 1, 1).build();
+            let id = resolve(&tree, Path::new(&format!("{typed}/a"))).unwrap();
+            assert_eq!(path_of(&tree, id), format!("{root}/a"), "{typed}");
+            let done = complete(&tree, &format!("{typed}/a/"), Path::new(HOME)).unwrap();
+            assert_eq!(done.text, format!("{typed}/a/b.txt"));
+        }
     }
 
     #[test]

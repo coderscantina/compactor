@@ -126,14 +126,17 @@ pub enum When {
     AccessHint,
 }
 
-/// Where the keyboard is. Hints of bindings in [`COLUMNS`] show only while the columns have it,
-/// and those in [`BASKET`] only while the basket has it, so a focused text field hides the
-/// single-letter keys.
+/// Where the keyboard is. Hints of bindings in [`COLUMNS`] show only while the columns (or the
+/// lens, which binds the same keys) have it, and those in [`BASKET`] only while the basket has
+/// it, so a focused text field hides the single-letter keys. A basket dialog passes none of the
+/// window's keys on, so the strip shows none.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Focus {
     Columns,
     Basket,
-    /// A text field, the lens or nothing.
+    /// A basket dialog is open. Its own keys are on its buttons.
+    Dialog,
+    /// A text field or nothing.
     #[default]
     Other,
 }
@@ -529,6 +532,7 @@ pub fn bind(cx: &mut App) {
 pub fn hints(selection: Selection) -> impl Iterator<Item = (&'static str, &'static str)> {
     KEY_MAP
         .iter()
+        .filter(move |_| selection.focus != Focus::Dialog)
         .filter(move |binding| match binding.context {
             Some(COLUMNS) => selection.focus == Focus::Columns,
             Some(BASKET) => selection.focus == Focus::Basket,
@@ -606,5 +610,11 @@ mod tests {
             ..nested_folder
         };
         assert_eq!(labels(field), ["Commands"]);
+        // A basket dialog passes no key of the window on.
+        let dialog = Selection {
+            focus: Focus::Dialog,
+            ..nested_folder
+        };
+        assert!(labels(dialog).is_empty());
     }
 }

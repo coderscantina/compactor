@@ -51,7 +51,7 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt};
 
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};
@@ -540,7 +540,10 @@ impl ScanWindow {
         let lens = self.lens_open();
         let entry = self.acting_entry();
         let panel = self.basket().map(|panel| panel.read(cx));
-        let focus = if self.focus.is_focused(window) {
+        let lens_focused = self
+            .lens_focus()
+            .is_some_and(|handle| handle.contains_focused(window, cx));
+        let focus = if self.focus.is_focused(window) || lens_focused {
             Focus::Columns
         } else if panel.is_some_and(|panel| panel.is_focused(window)) {
             Focus::Basket
@@ -583,7 +586,8 @@ impl Render for ScanWindow {
         detail::request(self, cx);
         self.quick_look_follow();
         let entity = cx.entity();
-        let (header, summary, selection) = {
+        let dialog = window.has_active_dialog(cx);
+        let (header, summary, mut selection) = {
             let tree = self.scan.read();
             (
                 header::render(self, &tree, &palette, entity.clone(), window),
@@ -591,6 +595,9 @@ impl Render for ScanWindow {
                 self.footer_selection(&tree, window, cx),
             )
         };
+        if dialog {
+            selection.focus = Focus::Dialog;
+        }
         let handles = if self.lens_open() {
             Vec::new()
         } else {

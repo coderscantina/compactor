@@ -474,11 +474,28 @@ fn find_child(tree: &Tree, name: &str) -> Option<EntryId> {
         .find(|child| tree.entry(*child).unwrap().name() == name)
 }
 
+/// Removes the `.DS_Store` files Finder writes into a folder that was revealed. The generator
+/// never writes them, so the manifest doesn't count them.
+fn remove_finder_litter(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            remove_finder_litter(&path);
+        } else if entry.file_name() == ".DS_Store" {
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
+
 /// Needs `scripts/fixtures.sh correctness` and `COMPACTOR_FIXTURES`.
 #[test]
 #[ignore]
 fn fixture_totals_match_the_manifest() {
     let root = PathBuf::from(std::env::var("COMPACTOR_FIXTURES").expect("COMPACTOR_FIXTURES"));
+    remove_finder_litter(&root);
     let manifest = fs::read_to_string(root.join("manifest.tsv")).unwrap();
     let mut checked = 0;
     for line in manifest.lines() {
