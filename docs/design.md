@@ -36,8 +36,12 @@ Milestone 03 settled these inside the defaults above. The tokens live in `crates
 - **Sideways scroll**: the newest column ends at the right edge, never past the focused column's left edge. It is set when the columns, the focus or the window width change.
 - **Header**: two lines beside the window buttons. The name on top, under it the progress ("Scanning, 84,110 items so far", "1,001,010 items in 12.5 s") and "5 folders blocked" with a lock. Figures on the right lead with the value: used, free, purgeable when known and capacity for a volume, the folder total with "on disk" or "logical" and the volume's free space for a folder. A narrow window drops figures whole from the end.
 - **Path bar**: the path with its start cut off when long, then size with "on disk" or "logical", item count and "Modified" date. On "Not accounted for" it names the causes.
-- **Footer**: the hints of the key map that apply to the selection, in key map order. Hints that don't fit drop whole from the end.
-- **Basket slot**: empty, it says what the basket is and how to mark. Milestone 04 replaces the placeholder with the panel.
+- **Footer**: the hints of the key map that apply to the selection and the focus, in key map order. Column keys show while the columns have focus, the basket's keys (Move, Unmark, Columns) while it has, neither in a text field or the lens. A row inside a marked folder shows no Space. Hints that don't fit drop whole from the end.
+- **Basket panel**: empty, it says what the basket is and how to mark, then the scan's reclaimable total in the window's size mode with "⌘L Reclaimable lens" under it. The total follows the scan while it runs.
+- **Overlay card** (palette, find, go to path): one card at a time, floating over the whole window, 560 px wide or the window less 16 px a side, its top 8 px under the header. A 44 px field row on top, the tool's list or message under it, the list as tall as the window allows down to 108 px. The card uses the float surface with a hairline border and a large shadow. It sits outside the columns' key context, so letters type into its field. Up and Down in the field move in the list, Enter runs the selection, Tab completes in go to path. The card and the filter bar stop Cmd+C and Cmd+Enter, so in a field they only copy text and submit the field. Esc or a click outside closes the card and gives the keyboard back to what had it, unless the card moved the selection, then the columns get it.
+- **Column filter**: a bar one row high at the bottom of the filtered column, on the raised surface, with the `/` key and the field. Sizes and bars stay shares of the whole folder.
+- **Lens**: covers the columns, the basket stays beside it. On top a 40 px line with "Reclaimable", the folder count ("so far" while scanning) and the total with "on disk" or "logical", then a 28 px line of its keys (↵ Show in columns, Space Mark, ⌘A Mark all, esc Close), whole keys dropping at the end. Rows are the column row height: the mark gutter, the rule's label in a 148 px muted column, the name, the parent path with `~` cut at its start, the size, and a share bar of the lens total under them. In a tight row the path gives way first, then the name. Lens tags have no icon, the icon set has no fitting glyph.
+- **Basket preview keys**: the preview and the notices take the keyboard while open and win over every Esc of the window. See the second key map table.
 
 ## Key map
 
@@ -68,7 +72,17 @@ One map, shown in the command palette and the footer. Arrows and hjkl are equal 
 | Cmd+O | Choose a folder to scan |
 | Esc | Close the topmost thing: palette or dialog, then filter, then lens |
 
-Mike adopted the whole map on 2026-11-25. Single letters act only while a column or the basket has focus, never in a text field.
+Mike adopted the whole map on 2026-11-25. Single letters act only while a column or the basket has focus, never in a text field. The lens covers the columns, so while it is open Esc closes it before a filter of the column under it.
+
+Inside the basket preview:
+
+| Key | Action |
+| --- | --- |
+| P | Switch the basket between the Trash and delete for good |
+| Enter | Apply, which opens a second confirm when anything is deleted for good; in the result, close it |
+| E | In the result: delete from the Trash what this Apply moved there, asks once more |
+| T | In the result: open the Trash in Finder |
+| Esc | Step back, close the preview, or stop a running Apply |
 
 ## Settled rules
 
