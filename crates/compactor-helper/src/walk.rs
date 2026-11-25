@@ -229,7 +229,8 @@ fn remove_dir_with(
 ) -> Removal {
     let mut removal = Removal::default();
     let dev = expected.0;
-    let root = open_child(parent, name, expected, dev).and_then(|root| Level::open(root, None));
+    let root = open_child(parent, name, expected, dev)
+        .and_then(|root| Level::open(root, None, &mut removal));
     // Each level: an open directory, the entries left to remove and its name in the level
     // above. The heap holds the depth, not the stack.
     let mut levels = match root {
@@ -258,7 +259,7 @@ fn remove_dir_with(
         }
         before_open(&level.dir, &entry.name);
         let child = open_child(&level.dir, &entry.name, (entry.dev, entry.ino), dev)
-            .and_then(|child| Level::open(child, Some(entry.name)));
+            .and_then(|child| Level::open(child, Some(entry.name), &mut removal));
         match child {
             Ok(child) => levels.push(child),
             Err(failure) if failure.errno == libc::ENOENT => {}
@@ -278,11 +279,23 @@ struct Level {
 }
 
 impl Level {
-    fn open(dir: OwnedFd, name: Option<OsString>) -> Result<Level, Failure> {
-        let entries =
+    /// Lists `dir`. A name that isn't a plain file name is left in place and reported, so the
+    /// folder holding it stays too.
+    fn open(dir: OwnedFd, name: Option<OsString>, removal: &mut Removal) -> Result<Level, Failure> {
+        let (entries, rejected) =
             compactor_scan::read_dir_at(dir.as_fd()).map_err(|error| Failure::os(&error))?;
+        if rejected > 0 {
+            removal.fail(not_plain());
+        }
         Ok(Level { dir, entries, name })
     }
+}
+
+fn not_plain() -> Failure {
+    Failure::new(
+        libc::EINVAL,
+        "Refused: the file system listed a name that isn't a plain file name",
+    )
 }
 
 /// Opens a child directory without following a link and checks it is still the directory

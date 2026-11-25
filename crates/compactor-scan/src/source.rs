@@ -48,13 +48,24 @@ pub trait DirSource: Send + Sync {
 }
 
 /// Lists the open directory `dir` with the scanner's own `getattrlistbulk` read, for the root
-/// helper's "read directory" request. Reads from the descriptor's current offset to the end.
-pub fn read_dir_at(dir: BorrowedFd<'_>) -> io::Result<Vec<RawEntry>> {
+/// helper's "read directory" request and its delete walk. Reads from the descriptor's current
+/// offset to the end.
+///
+/// A name that isn't one [`plain_name`] is left out, because joined to a path or passed to
+/// `openat` it would point somewhere else. Only a broken or crafted file system lists one. The
+/// second value counts them.
+pub fn read_dir_at(dir: BorrowedFd<'_>) -> io::Result<(Vec<RawEntry>, usize)> {
     let mut reader = BulkReader::new();
     let mut listing = Listing::default();
     while reader.fill(dir, &mut listing)? > 0 {}
-    Ok(listing
+    let mut rejected = 0;
+    let entries = listing
         .iter()
+        .filter(|(name, _)| {
+            let plain = plain_name(name);
+            rejected += usize::from(!plain);
+            plain
+        })
         .map(|(name, meta)| RawEntry {
             name: OsStr::from_bytes(name).to_os_string(),
             kind: meta.kind,
@@ -64,5 +75,34 @@ pub fn read_dir_at(dir: BorrowedFd<'_>) -> io::Result<Vec<RawEntry>> {
             ino: meta.ino,
             dev: meta.dev,
         })
-        .collect())
+        .collect();
+    Ok((entries, rejected))
+}
+
+/// Whether `name` names one entry inside a directory: not empty, not `.` or `..`, and without
+/// `/` or NUL.
+pub fn plain_name(name: &[u8]) -> bool {
+    !matches!(name, b"" | b"." | b"..") && !name.iter().any(|byte| matches!(byte, b'/' | 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_names_pass() {
+        for name in [
+            &b"a"[..],
+            b"...",
+            b".hidden",
+            b"a b",
+            b"\xff\xfe",
+            "ſ".as_bytes(),
+        ] {
+            assert!(plain_name(name), "{name:?}");
+        }
+        for name in [&b""[..], b".", b"..", b"/", b"a/b", b"../x", b"a\0b", b"\0"] {
+            assert!(!plain_name(name), "{name:?}");
+        }
+    }
 }

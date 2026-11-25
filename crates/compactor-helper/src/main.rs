@@ -126,11 +126,14 @@ fn answer(message: &Object, caller: &Path) -> Reply {
     }
 }
 
-/// Lists one directory, reached from `/` without following a link. Metadata only.
+/// Lists one directory, reached from `/` without following a link. Metadata only. A name that
+/// isn't a plain file name is left out.
 fn read_dir(path: &Path) -> Result<Vec<compactor_scan::RawEntry>, Failure> {
     let parts = walk::components(path)?;
     let dirs = walk::open_dirs(&parts)?;
-    compactor_scan::read_dir_at(dirs.dir.as_fd()).map_err(|error| Failure::os(&error))
+    compactor_scan::read_dir_at(dirs.dir.as_fd())
+        .map(|(entries, _)| entries)
+        .map_err(|error| Failure::os(&error))
 }
 
 fn touch() {
