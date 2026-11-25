@@ -6,6 +6,7 @@ use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
+use crate::attr::{Listing, Meta};
 use crate::source::RawEntry;
 use crate::volume::Volume;
 
@@ -115,6 +116,8 @@ pub struct Tree {
     blocked: u64,
     root_dev: u64,
     volume: Option<Volume>,
+    /// The root is the volume's mount point, symlinks resolved.
+    volume_root: bool,
 }
 
 /// A read-only view of one entry.
@@ -183,8 +186,9 @@ impl Tree {
             blocked: 0,
             root_dev,
             volume,
+            volume_root: false,
         };
-        tree.push_node(root, Kind::Directory, State::Ok, NONE);
+        tree.push_node(root.as_bytes(), Kind::Directory, State::Ok, NONE);
         tree
     }
 
@@ -222,11 +226,7 @@ impl Tree {
     /// disk. `Some` only when the root is the volume's mount point and the difference is more
     /// than 1% of used space.
     pub fn not_accounted_for(&self) -> Option<u64> {
-        let volume = self.volume.as_ref()?;
-        let root = PathBuf::from(self.entry(self.root())?.name());
-        if root != volume.mount_point {
-            return None;
-        }
+        let volume = self.volume.as_ref().filter(|_| self.volume_root)?;
         let missing = volume.used.checked_sub(self.totals().disk)?;
         (missing > volume.used / 100).then_some(missing)
     }
@@ -297,22 +297,35 @@ impl Tree {
     /// parent was removed in the meantime.
     pub(crate) fn insert(&mut self, parent: EntryId, raw: &RawEntry) -> Option<EntryId> {
         self.entry(parent)?;
-        let state = if raw.kind == Kind::Directory && raw.dev != self.root_dev {
-            State::OtherVolume
-        } else {
-            State::Ok
-        };
-        let id = self.push_node(&raw.name, raw.kind, state, parent.0);
-        let first = std::mem::replace(&mut self.nodes[parent.0 as usize].first_child, id.0);
-        self.nodes[id.0 as usize].next_sibling = first;
-        self.for_ancestors(id, |node| node.items += 1);
-        self.account(id, raw);
-        Some(id)
+        Some(self.attach(parent, raw.name.as_bytes(), &raw.meta()))
     }
 
-    /// Re-reads an entry in place from `raw`, keeping its id: drops its children and resets it to
-    /// its own sizes. Returns whether it is a directory to walk again, which a mount point is not.
-    pub(crate) fn reset(&mut self, id: EntryId, raw: &RawEntry) -> bool {
+    /// Adds one directory listing below `parent` and records in `walk` the entries to descend
+    /// into, with their index in the listing. Returns `false` when the parent was removed.
+    pub(crate) fn insert_listing(
+        &mut self,
+        parent: EntryId,
+        listing: &Listing,
+        walk: &mut Vec<(EntryId, usize)>,
+    ) -> bool {
+        if self.entry(parent).is_none() {
+            return false;
+        }
+        self.nodes.reserve(listing.len());
+        for (index, (name, meta)) in listing.iter().enumerate() {
+            let id = self.attach(parent, name, meta);
+            let node = &self.nodes[id.0 as usize];
+            if node.kind == Kind::Directory && node.state == State::Ok {
+                walk.push((id, index));
+            }
+        }
+        true
+    }
+
+    /// Re-reads an entry in place from `meta`, keeping its id: drops its children and resets it to
+    /// its own sizes. Returns whether it is a directory to walk again. The root always is, any
+    /// other mount point is not.
+    pub(crate) fn reset(&mut self, id: EntryId, meta: &Meta) -> bool {
         let mut child = std::mem::replace(&mut self.nodes[id.0 as usize].first_child, NONE);
         while child != NONE {
             let next = self.nodes[child as usize].next_sibling;
@@ -320,16 +333,16 @@ impl Tree {
             child = next;
         }
         self.unaccount(id);
-        let walk = raw.kind == Kind::Directory && raw.dev == self.root_dev;
-        let node = &mut self.nodes[id.0 as usize];
-        node.kind = raw.kind;
-        node.state = if raw.kind == Kind::Directory && !walk {
-            State::OtherVolume
-        } else {
+        let state = if id == self.root() {
             State::Ok
+        } else {
+            self.state_of(meta)
         };
-        self.account(id, raw);
-        walk
+        let node = &mut self.nodes[id.0 as usize];
+        node.kind = meta.kind;
+        node.state = state;
+        self.account(id, meta);
+        meta.kind == Kind::Directory && state == State::Ok
     }
 
     /// Marks a directory as unreadable. It loses its own allocation.
@@ -342,13 +355,41 @@ impl Tree {
         self.blocked += 1;
     }
 
-    pub(crate) fn set_volume(&mut self, volume: Option<Volume>) {
-        self.volume = volume;
+    /// Returns the growth room of the entry and name buffers once a job is done.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.names.shrink_to_fit();
     }
 
-    fn push_node(&mut self, name: &OsStr, kind: Kind, state: State, parent: u32) -> EntryId {
+    /// Sets the figures of the root's volume. `volume_root` says whether the root is its mount
+    /// point.
+    pub(crate) fn set_volume(&mut self, volume: Option<Volume>, volume_root: bool) {
+        self.volume = volume;
+        self.volume_root = volume_root;
+    }
+
+    /// The state a new entry starts in: a directory on another device is another volume.
+    fn state_of(&self, meta: &Meta) -> State {
+        if meta.kind == Kind::Directory && meta.dev != self.root_dev {
+            State::OtherVolume
+        } else {
+            meta.state
+        }
+    }
+
+    /// Adds a fresh entry as the first child of a live `parent` and accounts for it.
+    fn attach(&mut self, parent: EntryId, name: &[u8], meta: &Meta) -> EntryId {
+        let state = self.state_of(meta);
+        let id = self.push_node(name, meta.kind, state, parent.0);
+        let first = std::mem::replace(&mut self.nodes[parent.0 as usize].first_child, id.0);
+        self.nodes[id.0 as usize].next_sibling = first;
+        self.for_ancestors(id, |node| node.items += 1);
+        self.account(id, meta);
+        id
+    }
+
+    fn push_node(&mut self, name: &[u8], kind: Kind, state: State, parent: u32) -> EntryId {
         let id = EntryId(u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries"));
-        let name = name.as_bytes();
         self.nodes.push(Node {
             name_start: u32::try_from(self.names.len()).expect("names fit in 4 GB"),
             name_len: u16::try_from(name.len()).expect("a name is at most NAME_MAX bytes"),
@@ -382,27 +423,33 @@ impl Tree {
         self.for_ancestors(id, |node| node.sizes.add(sizes));
     }
 
-    /// Gives a fresh entry its own sizes from `raw`, joining a hard link group if it has more
-    /// than one link. The entry must have no children.
-    fn account(&mut self, id: EntryId, raw: &RawEntry) {
+    /// Gives a fresh entry its own sizes from `meta`, joining a hard link group if it has more
+    /// than one link. The entry must have no children. A path joining a group whose file has
+    /// changed size since its counted path was read moves the group to the new sizes.
+    fn account(&mut self, id: EntryId, meta: &Meta) {
         let node = &self.nodes[id.0 as usize];
         if node.state != State::Ok {
             return;
         }
         let own = Sizes {
-            disk: raw.disk,
-            logical: if raw.kind == Kind::Directory {
+            disk: meta.disk,
+            logical: if meta.kind == Kind::Directory {
                 0
             } else {
-                raw.logical
+                meta.logical
             },
         };
-        if raw.kind != Kind::Directory && raw.nlink > 1 {
-            let key = (raw.dev, raw.ino);
+        if meta.kind != Kind::Directory && meta.nlink > 1 {
+            let key = (meta.dev, meta.ino);
             self.link_keys.insert(id, key);
             if let Some(group) = self.links.get_mut(&key) {
                 group.others.push(id);
+                let (counted, old) = (group.counted, std::mem::replace(&mut group.sizes, own));
                 self.nodes[id.0 as usize].state = State::Linked;
+                if old != own {
+                    self.shrink(counted, old);
+                    self.grow(counted, own);
+                }
                 return;
             }
             self.links.insert(
@@ -415,6 +462,12 @@ impl Tree {
             );
         }
         self.grow(id, own);
+    }
+
+    /// Takes `sizes` out of an entry and all its ancestors.
+    fn shrink(&mut self, id: EntryId, sizes: Sizes) {
+        self.nodes[id.0 as usize].sizes.sub(sizes);
+        self.for_ancestors(id, |node| node.sizes.sub(sizes));
     }
 
     /// Takes an entry's own sizes back out of it and its ancestors, as if it had none. The entry

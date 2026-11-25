@@ -1,97 +1,318 @@
-//! The single-threaded walker. Milestone 02 replaces it with a parallel one on
-//! `getattrlistbulk` behind the same [`crate::Scan`] interface.
+//! The parallel walker. Worker threads share one stack of directories to read, read each with
+//! `getattrlistbulk` and insert its entries under the tree's write lock, one directory (or one
+//! chunk of a very large directory) per lock. The job thread meanwhile sends throttled progress.
 
-use std::ffi::OsString;
-use std::fs;
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
-use std::sync::RwLock;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError, RwLock};
+use std::thread::{self, Thread};
+use std::time::Instant;
 
-use crate::scan::{Outcome, ScanOptions, read, write};
-use crate::source::{self, RawEntry};
-use crate::tree::{EntryId, State, Tree};
+use crate::attr::{self, BulkReader, Listing};
+use crate::scan::{Outcome, PROGRESS_INTERVAL, ScanOptions, read, write};
+use crate::tree::{EntryId, Kind, State, Tree};
 use crate::volume::Volume;
 
+/// Directory readers per job. On the reference machine 8 read a home folder 3.7 times faster than
+/// 1, and 12, 16 or 24 were no faster.
+const MAX_WORKERS: usize = 8;
+/// A directory with more entries than this is inserted in chunks, so its rows appear while it
+/// is read.
+const CHUNK: usize = 4096;
+
 /// Re-reads `target` and everything below it into the tree. A directory is emptied first and
-/// fills again batch by batch, one directory per batch. Rescanning the root also re-reads the
-/// volume figures.
+/// fills again batch by batch. Rescanning the root also re-reads the volume figures.
 pub(crate) fn rescan(
     tree: &RwLock<Tree>,
     target: EntryId,
     options: &ScanOptions,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(),
 ) -> Outcome {
-    let Some(path) = read(tree).path(target) else {
+    let (path, root) = {
+        let tree = read(tree);
+        (tree.path(target), tree.root())
+    };
+    let Some(path) = path else {
         return Outcome::Finished;
     };
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
+    let meta = match attr::stat(&path, target == root) {
+        Ok(meta) => meta,
         Err(error) => {
-            if error.kind() == io::ErrorKind::NotFound {
-                write(tree).remove(target);
+            if error.kind() == io::ErrorKind::NotFound && write(tree).remove(target) {
                 progress();
             }
             return Outcome::Finished;
         }
     };
-    let name = path
-        .file_name()
-        .map_or_else(OsString::new, ToOwned::to_owned);
-    let raw = RawEntry::from_metadata(name, &metadata);
     let walk_on = {
         let mut tree = write(tree);
         if tree.entry(target).is_none() {
             return Outcome::Finished;
         }
-        if target == tree.root() {
-            tree.set_volume(Volume::of(&path).ok());
-        }
-        tree.reset(target, &raw)
+        tree.reset(target, &meta)
     };
-    progress();
     if !walk_on {
+        progress();
         return Outcome::Finished;
     }
-    walk(tree, vec![(target, path)], options, cancelled, progress)
+    let skip_volumes = read(tree).entry(root).is_some_and(|e| e.name() == "/");
+    let walk = Walk {
+        tree,
+        options,
+        cancelled,
+        root,
+        system: skip_volumes.then(|| Path::new("/System")),
+        queue: Mutex::new(Queue {
+            stack: vec![Work {
+                dir: target,
+                path: path.clone(),
+            }],
+            active: 0,
+            stop: false,
+        }),
+        ready: Condvar::new(),
+        visited: Mutex::new(HashSet::from([(meta.dev, meta.ino)])),
+        dirty: AtomicBool::new(false),
+        running: AtomicUsize::new(0),
+        job_thread: thread::current(),
+    };
+    walk.run(target == root, &path, progress);
+    if cancelled() {
+        Outcome::Cancelled
+    } else {
+        Outcome::Finished
+    }
 }
 
-fn walk(
-    tree: &RwLock<Tree>,
-    mut stack: Vec<(EntryId, PathBuf)>,
-    options: &ScanOptions,
-    cancelled: &dyn Fn() -> bool,
-    progress: &mut dyn FnMut(),
-) -> Outcome {
-    while let Some((dir, path)) = stack.pop() {
-        if cancelled() {
-            return Outcome::Cancelled;
-        }
-        // I/O happens before the lock is taken.
-        let listing = source::read_dir(&path).or_else(|error| match &options.blocked_dirs {
-            Some(other) if error.kind() != io::ErrorKind::NotFound => other.read_dir(&path),
-            _ => Err(error),
-        });
-        let mut tree = write(tree);
-        match listing {
-            Ok(entries) => {
-                for raw in &entries {
-                    let Some(id) = tree.insert(dir, raw) else {
-                        break;
-                    };
-                    let entry = tree.entry(id).expect("just inserted");
-                    if entry.kind() == crate::Kind::Directory && entry.state() == State::Ok {
-                        stack.push((id, path.join(&raw.name)));
+struct Work {
+    dir: EntryId,
+    path: PathBuf,
+}
+
+struct Queue {
+    /// Directories waiting to be read. Taken last in, first out, which keeps the number of
+    /// waiting paths small.
+    stack: Vec<Work>,
+    /// Directories being read.
+    active: usize,
+    stop: bool,
+}
+
+struct Walk<'a> {
+    tree: &'a RwLock<Tree>,
+    options: &'a ScanOptions,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    root: EntryId,
+    /// `/System` when the scan's root is `/`: its `Volumes` holds the other volumes of the
+    /// system, among them the data volume that `/` already reaches through firmlinks.
+    system: Option<&'a Path>,
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    /// Directories read in this job by device and inode, so each is read once.
+    visited: Mutex<HashSet<(u64, u64)>>,
+    /// The tree changed since the last progress event.
+    dirty: AtomicBool,
+    running: AtomicUsize,
+    job_thread: Thread,
+}
+
+impl Walk<'_> {
+    /// Runs the workers, sending progress on this thread until they are done.
+    fn run(&self, volume_root: bool, path: &Path, progress: &mut dyn FnMut()) {
+        let workers = thread::available_parallelism().map_or(4, |n| n.get().min(MAX_WORKERS));
+        thread::scope(|scope| {
+            // Joined by hand: the scope alone waits for the closures, not for the threads to exit.
+            let mut threads = Vec::with_capacity(workers + 1);
+            for _ in 0..workers {
+                self.running.fetch_add(1, Ordering::AcqRel);
+                match thread::Builder::new()
+                    .name("compactor-walk".into())
+                    .spawn_scoped(scope, || self.work())
+                {
+                    Ok(thread) => threads.push(thread),
+                    Err(_) => {
+                        self.running.fetch_sub(1, Ordering::AcqRel);
                     }
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                tree.remove(dir);
+            if threads.is_empty() {
+                self.running.fetch_add(1, Ordering::AcqRel);
+                self.work();
             }
-            Err(_) => tree.mark_blocked(dir),
-        }
-        drop(tree);
-        progress();
+            if volume_root {
+                // Reading what macOS can purge takes about 100 ms. It runs beside the walk.
+                threads.push(scope.spawn(|| {
+                    let volume = Volume::of(path).ok();
+                    let volume_root = volume.as_ref().is_some_and(|volume| {
+                        std::fs::canonicalize(path).is_ok_and(|root| root == volume.mount_point)
+                    });
+                    write(self.tree).set_volume(volume, volume_root);
+                    self.changed();
+                }));
+            }
+            let mut last = None::<Instant>;
+            while self.running.load(Ordering::Acquire) > 0 {
+                let since = last.map_or(PROGRESS_INTERVAL, |last| last.elapsed());
+                if since < PROGRESS_INTERVAL {
+                    thread::park_timeout(PROGRESS_INTERVAL - since);
+                } else if self.dirty.swap(false, Ordering::AcqRel) {
+                    progress();
+                    last = Some(Instant::now());
+                } else {
+                    thread::park_timeout(PROGRESS_INTERVAL);
+                }
+            }
+            for thread in threads {
+                // A panicking worker leaves the tree consistent per batch, like a cancel.
+                let _ = thread.join();
+            }
+        });
     }
-    Outcome::Finished
+
+    fn work(&self) {
+        let mut reader = BulkReader::new();
+        let mut listing = Listing::default();
+        let mut walk = Vec::new();
+        while let Some(work) = self.next() {
+            self.read_dir(&work, &mut reader, &mut listing, &mut walk);
+            let mut queue = lock(&self.queue);
+            queue.active -= 1;
+            if queue.active == 0 && queue.stack.is_empty() {
+                self.ready.notify_all();
+            }
+        }
+        self.running.fetch_sub(1, Ordering::AcqRel);
+        self.job_thread.unpark();
+    }
+
+    /// The next directory to read, or `None` once the walk is done or cancelled.
+    fn next(&self) -> Option<Work> {
+        let mut queue = lock(&self.queue);
+        loop {
+            if !queue.stop && (self.cancelled)() {
+                queue.stop = true;
+                self.ready.notify_all();
+            }
+            if queue.stop {
+                return None;
+            }
+            if let Some(work) = queue.stack.pop() {
+                queue.active += 1;
+                return Some(work);
+            }
+            if queue.active == 0 {
+                queue.stop = true;
+                self.ready.notify_all();
+                return None;
+            }
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn read_dir(
+        &self,
+        work: &Work,
+        reader: &mut BulkReader,
+        listing: &mut Listing,
+        walk: &mut Vec<(EntryId, usize)>,
+    ) {
+        listing.clear();
+        let mut inserted = false;
+        let result = attr::open_dir(&work.path, work.dir == self.root).and_then(|dir| {
+            while !(self.cancelled)() {
+                match reader.fill(dir.as_fd(), listing) {
+                    Ok(0) => break,
+                    Ok(_) if listing.len() < CHUNK => {}
+                    Ok(_) => {
+                        if !self.insert(work, listing, walk) {
+                            return Ok(());
+                        }
+                        inserted = true;
+                        listing.clear();
+                    }
+                    // A directory that fails partway keeps the chunks already inserted.
+                    Err(_) if inserted => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            self.insert(work, listing, walk);
+            Ok(())
+        });
+        let Err(error) = result else {
+            return;
+        };
+        if error.kind() == io::ErrorKind::NotFound {
+            write(self.tree).remove(work.dir);
+            self.changed();
+            return;
+        }
+        if let Some(other) = &self.options.blocked_dirs
+            && let Ok(entries) = other.read_dir(&work.path)
+        {
+            listing.clear();
+            for raw in &entries {
+                listing.push(raw.name.as_bytes(), raw.meta());
+            }
+            self.insert(work, listing, walk);
+            return;
+        }
+        write(self.tree).mark_blocked(work.dir);
+        self.changed();
+    }
+
+    /// Inserts a listing below `work.dir` and queues its directories. Returns `false` when the
+    /// directory was removed from the tree meanwhile.
+    fn insert(&self, work: &Work, listing: &mut Listing, walk: &mut Vec<(EntryId, usize)>) -> bool {
+        if listing.is_empty() {
+            return true;
+        }
+        let skip_volumes = self.system == Some(work.path.as_path());
+        {
+            let mut visited = lock(&self.visited);
+            for (name, meta) in listing.iter_mut() {
+                if meta.kind != Kind::Directory || meta.state != State::Ok {
+                    continue;
+                }
+                if skip_volumes && name == b"Volumes" {
+                    meta.state = State::OtherVolume;
+                } else if !visited.insert((meta.dev, meta.ino)) {
+                    meta.state = State::Linked;
+                }
+            }
+        }
+        walk.clear();
+        if !write(self.tree).insert_listing(work.dir, listing, walk) {
+            return false;
+        }
+        self.changed();
+        if !walk.is_empty() {
+            let mut queue = lock(&self.queue);
+            queue.stack.extend(walk.iter().map(|&(dir, index)| Work {
+                dir,
+                path: work.path.join(OsStr::from_bytes(listing.get(index).0)),
+            }));
+            drop(queue);
+            self.ready.notify_all();
+        }
+        true
+    }
+
+    fn changed(&self) {
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            self.job_thread.unpark();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

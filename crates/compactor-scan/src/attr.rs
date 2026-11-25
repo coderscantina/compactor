@@ -1,0 +1,381 @@
+//! Reading entries with `getattrlistbulk` (a whole directory) and `getattrlist` (one path).
+//!
+//! Sizes match `stat`: space on disk is `ATTR_FILE_ALLOCSIZE` (`st_blocks * 512`, all forks),
+//! logical size is `ATTR_FILE_DATALENGTH` (`st_size`). Mount points are recognised by
+//! `ATTR_DIR_MOUNTSTATUS`, because on macOS a mounted volume can report the same device id as
+//! its parent (`/System/Volumes/Data` and `/`).
+
+use std::ffi::CString;
+use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use crate::tree::{Kind, State};
+
+/// Valid only with `getattrlistbulk`. Missing from the libc crate.
+const ATTR_CMN_ERROR: u32 = 0x2000_0000;
+/// An autofs trigger that mounts a volume when opened. Missing from the libc crate.
+const DIR_MNTSTATUS_TRIGGER: u32 = 0x2;
+// `fsobj_type_t` values from <sys/vnode.h>.
+const VREG: u32 = 1;
+const VDIR: u32 = 2;
+const VLNK: u32 = 5;
+
+/// What the scanner keeps of one entry besides its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Meta {
+    pub kind: Kind,
+    /// `Ok`, or `OtherVolume` for a directory that is not descended, or `Linked` for a directory
+    /// already visited at another path.
+    pub state: State,
+    pub nlink: u32,
+    pub dev: u64,
+    pub ino: u64,
+    pub disk: u64,
+    pub logical: u64,
+}
+
+/// Entries of one directory with their names in one shared buffer.
+#[derive(Default)]
+pub(crate) struct Listing {
+    names: Vec<u8>,
+    entries: Vec<(u32, u16, Meta)>,
+}
+
+impl Listing {
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.entries.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn push(&mut self, name: &[u8], meta: Meta) {
+        let start = u32::try_from(self.names.len()).expect("a listing holds less than 4 GB");
+        let len = u16::try_from(name.len()).expect("a name is shorter than 64 KB");
+        self.names.extend_from_slice(name);
+        self.entries.push((start, len, meta));
+    }
+
+    pub fn get(&self, index: usize) -> (&[u8], &Meta) {
+        let (start, len, meta) = &self.entries[index];
+        let start = *start as usize;
+        (&self.names[start..start + *len as usize], meta)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&[u8], &Meta)> {
+        (0..self.len()).map(|index| self.get(index))
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&[u8], &mut Meta)> {
+        let names = &self.names;
+        self.entries.iter_mut().map(move |(start, len, meta)| {
+            let start = *start as usize;
+            (&names[start..start + *len as usize], meta)
+        })
+    }
+}
+
+fn attributes(bulk: bool) -> libc::attrlist {
+    libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_RETURNED_ATTRS
+            | libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_DEVID
+            | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_FILEID
+            | if bulk { ATTR_CMN_ERROR } else { 0 },
+        volattr: 0,
+        dirattr: libc::ATTR_DIR_MOUNTSTATUS | libc::ATTR_DIR_ALLOCSIZE,
+        fileattr: libc::ATTR_FILE_LINKCOUNT
+            | libc::ATTR_FILE_ALLOCSIZE
+            | libc::ATTR_FILE_DATALENGTH,
+        forkattr: 0,
+    }
+}
+
+/// Reads whole directories, reusing one buffer.
+pub(crate) struct BulkReader {
+    buf: Vec<u8>,
+}
+
+impl BulkReader {
+    /// Room for about 1,500 entries per call.
+    const BUFFER: usize = 128 * 1024;
+
+    pub fn new() -> BulkReader {
+        BulkReader {
+            buf: vec![0; Self::BUFFER],
+        }
+    }
+
+    /// Appends the next entries of the open directory `dir` to `listing`. Returns how many were
+    /// read, zero once the directory is exhausted.
+    pub fn fill(&mut self, dir: BorrowedFd<'_>, listing: &mut Listing) -> io::Result<usize> {
+        let mut attrs = attributes(true);
+        let count = loop {
+            // SAFETY: `attrs` and `buf` are valid for the call and `buf.len()` is its size.
+            let count = unsafe {
+                libc::getattrlistbulk(
+                    dir.as_raw_fd(),
+                    (&raw mut attrs).cast(),
+                    self.buf.as_mut_ptr().cast(),
+                    self.buf.len(),
+                    0,
+                )
+            };
+            if count >= 0 {
+                break count as usize;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        };
+        let mut rest = &self.buf[..];
+        for _ in 0..count {
+            let Some(len) = read::<4>(rest, 0).map(u32::from_ne_bytes) else {
+                break;
+            };
+            let Some(entry) = rest.get(..len as usize) else {
+                break;
+            };
+            rest = &rest[len as usize..];
+            if let Some((name, meta)) = parse(entry) {
+                listing.push(name, meta);
+            }
+        }
+        Ok(count)
+    }
+}
+
+/// Reads one entry by path. `follow` follows a symlink in the last component. A path of
+/// `PATH_MAX` bytes and more is read relative to its open parent.
+pub(crate) fn stat(path: &Path, follow: bool) -> io::Result<Meta> {
+    let parent = match path.parent() {
+        Some(parent) if path.as_os_str().len() >= libc::PATH_MAX as usize => {
+            Some(open_dir(parent, true)?)
+        }
+        _ => None,
+    };
+    let name = match (&parent, path.file_name()) {
+        (Some(_), Some(name)) => c_path(Path::new(name))?,
+        _ => c_path(path)?,
+    };
+    let mut attrs = attributes(false);
+    let mut buf = [0u8; 256];
+    let options = if follow { 0 } else { libc::FSOPT_NOFOLLOW };
+    // SAFETY: `name` is NUL terminated, `attrs` and `buf` are valid for the call, and the
+    // directory is open or AT_FDCWD.
+    let result = unsafe {
+        libc::getattrlistat(
+            parent.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd),
+            name.as_ptr(),
+            (&raw mut attrs).cast(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            options.into(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = read::<4>(&buf, 0).map_or(0, u32::from_ne_bytes) as usize;
+    let entry = buf.get(..len).ok_or(io::ErrorKind::InvalidData)?;
+    parse(entry)
+        .map(|(_, meta)| meta)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// Opens a directory for reading. Paths of `PATH_MAX` bytes and more are opened in steps
+/// relative to an open directory. `follow` follows a symlink in the last component.
+pub(crate) fn open_dir(path: &Path, follow: bool) -> io::Result<OwnedFd> {
+    let bytes = path.as_os_str().as_bytes();
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let last = if follow {
+        flags
+    } else {
+        flags | libc::O_NOFOLLOW
+    };
+    let limit = libc::PATH_MAX as usize - 1;
+    if bytes.len() <= limit {
+        return open_at(None, bytes, last);
+    }
+    let mut dir: Option<OwnedFd> = None;
+    let mut rest = bytes;
+    while rest.len() > limit {
+        // The longest prefix that fits and ends at a separator. A name is at most 765 bytes.
+        let cut = rest[..limit]
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .filter(|cut| *cut > 0)
+            .ok_or(io::ErrorKind::InvalidFilename)?;
+        dir = Some(open_at(dir.as_ref(), &rest[..cut], flags)?);
+        rest = &rest[cut + 1..];
+    }
+    open_at(dir.as_ref(), rest, last)
+}
+
+fn open_at(dir: Option<&OwnedFd>, path: &[u8], flags: i32) -> io::Result<OwnedFd> {
+    let path = CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let dir = dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    loop {
+        // SAFETY: `path` is NUL terminated and `dir` is open or AT_FDCWD.
+        let fd = unsafe { libc::openat(dir, path.as_ptr(), flags) };
+        if fd >= 0 {
+            // SAFETY: openat returned a new descriptor that nothing else owns.
+            return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+pub(crate) fn c_path(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+fn read<const N: usize>(buf: &[u8], at: usize) -> Option<[u8; N]> {
+    buf.get(at..at.checked_add(N)?)?.try_into().ok()
+}
+
+/// Parses one entry: its length, the returned attribute set, then the returned attributes in
+/// bit order. Attributes that don't apply, like file sizes of a directory, are left out.
+fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
+    let word = |at: usize| read::<4>(entry, at).map(u32::from_ne_bytes);
+    // attribute_set_t: common, vol, dir, file, fork.
+    let returned = [word(4)?, word(8)?, word(12)?, word(16)?];
+    let mut at = 24;
+    // The offset of the attribute if it was returned.
+    let mut slot = |group: usize, bit: u32, size: usize| {
+        (returned[group] & bit != 0).then(|| {
+            at += size;
+            at - size
+        })
+    };
+    let name_at = slot(0, libc::ATTR_CMN_NAME, 8);
+    let dev_at = slot(0, libc::ATTR_CMN_DEVID, 4);
+    let type_at = slot(0, libc::ATTR_CMN_OBJTYPE, 4);
+    let ino_at = slot(0, libc::ATTR_CMN_FILEID, 8);
+    let error_at = slot(0, ATTR_CMN_ERROR, 4);
+    let mount_at = slot(2, libc::ATTR_DIR_MOUNTSTATUS, 4);
+    let dir_alloc_at = slot(2, libc::ATTR_DIR_ALLOCSIZE, 8);
+    let nlink_at = slot(3, libc::ATTR_FILE_LINKCOUNT, 4);
+    let alloc_at = slot(3, libc::ATTR_FILE_ALLOCSIZE, 8);
+    let length_at = slot(3, libc::ATTR_FILE_DATALENGTH, 8);
+
+    let u32_at = |at: Option<usize>| at.and_then(word).unwrap_or(0);
+    let u64_at = |at: Option<usize>| {
+        at.and_then(|at| read::<8>(entry, at))
+            .map_or(0, u64::from_ne_bytes)
+    };
+    let name = match name_at {
+        Some(at) => {
+            let offset = i32::from_ne_bytes(read::<4>(entry, at)?);
+            let len = word(at + 4)? as usize;
+            let start = at.checked_add_signed(offset as isize)?;
+            // The length counts the terminating NUL.
+            entry.get(start..start + len.checked_sub(1)?)?
+        }
+        None => &[],
+    };
+    let kind = match u32_at(type_at) {
+        VREG => Kind::File,
+        VDIR => Kind::Directory,
+        VLNK => Kind::Symlink,
+        _ => Kind::Other,
+    };
+    let errored = u32_at(error_at) != 0;
+    let mounted = u32_at(mount_at) & (libc::DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER) != 0;
+    let (disk, logical) = match kind {
+        _ if errored => (0, 0),
+        Kind::Directory => (u64_at(dir_alloc_at), 0),
+        _ => (u64_at(alloc_at), u64_at(length_at)),
+    };
+    let meta = Meta {
+        kind,
+        state: if kind == Kind::Directory && mounted {
+            State::OtherVolume
+        } else {
+            State::Ok
+        },
+        nlink: u32_at(nlink_at).max(1),
+        // dev_t is signed. Widened like std's `MetadataExt::dev`.
+        dev: u32_at(dev_at) as i32 as u64,
+        ino: u64_at(ino_at),
+        disk,
+        logical,
+    };
+    Some((name, meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
+    fn list(path: &Path) -> Vec<(Vec<u8>, Meta)> {
+        let dir = open_dir(path, true).unwrap();
+        let mut reader = BulkReader::new();
+        let mut listing = Listing::default();
+        while reader.fill(dir.as_fd(), &mut listing).unwrap() > 0 {}
+        let mut entries: Vec<_> = listing
+            .iter()
+            .map(|(name, meta)| (name.to_vec(), *meta))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
+    #[test]
+    fn bulk_and_single_reads_agree_with_lstat() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("file"), vec![1u8; 10_000]).unwrap();
+        fs::hard_link(dir.path().join("file"), dir.path().join("link")).unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink("file", dir.path().join("sym")).unwrap();
+        let entries = list(dir.path());
+        assert_eq!(entries.len(), 4);
+        for (name, meta) in entries {
+            let path = dir.path().join(std::ffi::OsStr::from_bytes(&name));
+            let lstat = fs::symlink_metadata(&path).unwrap();
+            assert_eq!(meta.ino, lstat.ino(), "{path:?}");
+            assert_eq!(meta.dev, lstat.dev(), "{path:?}");
+            assert_eq!(meta.disk, lstat.blocks() * 512, "{path:?}");
+            if meta.kind != Kind::Directory {
+                assert_eq!(meta.logical, lstat.len(), "{path:?}");
+                assert_eq!(u64::from(meta.nlink), lstat.nlink(), "{path:?}");
+            }
+            assert_eq!(meta.state, State::Ok);
+            assert_eq!(stat(&path, false).unwrap(), meta, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn mount_points_are_other_volumes() {
+        // `/System/Volumes/Data` shares the device id of `/`, so only the mount status tells.
+        let data = list(Path::new("/System/Volumes"))
+            .into_iter()
+            .find(|(name, _)| name == b"Data")
+            .expect("macOS has a data volume");
+        assert_eq!(data.1.state, State::OtherVolume);
+        let usr = list(Path::new("/"))
+            .into_iter()
+            .find(|(name, _)| name == b"usr")
+            .unwrap();
+        assert_eq!(usr.1.state, State::Ok);
+    }
+}

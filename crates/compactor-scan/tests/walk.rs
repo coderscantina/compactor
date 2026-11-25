@@ -229,6 +229,214 @@ fn cancel_ends_every_job_once() {
     assert!(events.try_recv().is_err(), "no event after the last Done");
 }
 
+#[test]
+fn a_resized_hard_link_matches_a_full_scan_after_a_subtree_rescan() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("a/outside"), 1_000);
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::hard_link(dir.path().join("a/outside"), dir.path().join("sub/inside")).unwrap();
+    let (mut scan, events) = scan(dir.path());
+
+    // The file grows through its path inside the subtree, then only the subtree is rescanned.
+    fs::write(dir.path().join("sub/inside"), vec![b'y'; 300_000]).unwrap();
+    let sub = find(&scan.read(), "sub");
+    let job = scan.rescan(sub);
+    assert_eq!(wait(&events, job), Outcome::Finished);
+
+    let (fresh, _) = self::scan(dir.path());
+    assert_eq!(scan.read().totals(), fresh.read().totals());
+    assert_eq!(scan.read().totals().logical, 300_000);
+    assert_consistent(&scan.read());
+}
+
+/// Creates `depth` nested directories with 200 byte names below `root` and a file of `bytes` at
+/// the bottom, through directory descriptors, since the path is longer than `PATH_MAX`.
+fn deep_tree(root: &Path, depth: usize, bytes: usize) -> PathBuf {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let name = "d".repeat(200);
+    let c_name = CString::new(name.clone()).unwrap();
+    let open = |at: i32, path: &CString| {
+        // SAFETY: plain syscall on a NUL terminated path.
+        let fd = unsafe { libc::openat(at, path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: a fresh descriptor.
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let mut dir = open(
+        libc::AT_FDCWD,
+        &CString::new(root.as_os_str().as_encoded_bytes()).unwrap(),
+    );
+    let mut path = root.to_owned();
+    for _ in 0..depth {
+        // SAFETY: plain syscalls on an open directory.
+        assert_eq!(
+            unsafe { libc::mkdirat(dir.as_raw_fd(), c_name.as_ptr(), 0o755) },
+            0
+        );
+        dir = open(dir.as_raw_fd(), &c_name);
+        path.push(&name);
+    }
+    let file = CString::new("bottom").unwrap();
+    // SAFETY: plain syscall on an open directory.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            file.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT,
+            0o644,
+        )
+    };
+    assert!(fd >= 0);
+    // SAFETY: a fresh descriptor.
+    let mut out = fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    std::io::Write::write_all(&mut out, &vec![b'z'; bytes]).unwrap();
+    path
+}
+
+#[test]
+fn paths_longer_than_path_max_are_read_and_rescanned() {
+    let dir = tempfile::tempdir().unwrap();
+    let bottom = deep_tree(dir.path(), 12, 5_000);
+    assert!(bottom.as_os_str().len() > libc::PATH_MAX as usize * 2);
+
+    let (mut scan, events) = scan(dir.path());
+    assert_eq!(scan.read().blocked_count(), 0);
+    assert_eq!(scan.read().totals().logical, 5_000);
+    assert_eq!(scan.read().entry(scan.read().root()).unwrap().items(), 13);
+
+    let tree = scan.read();
+    let mut deepest = tree.root();
+    while let Some(child) = tree
+        .children(deepest)
+        .find(|c| tree.entry(*c).unwrap().kind() == Kind::Directory)
+    {
+        deepest = child;
+    }
+    let file = tree.children(deepest).next().unwrap();
+    assert_eq!(tree.path(deepest), Some(bottom));
+    drop(tree);
+    for target in [deepest, file] {
+        let job = scan.rescan(target);
+        assert_eq!(wait(&events, job), Outcome::Finished);
+        assert_eq!(scan.read().totals().logical, 5_000);
+        assert_eq!(scan.read().blocked_count(), 0);
+    }
+    assert_consistent(&scan.read());
+}
+
+/// A disk image attached below a temp directory, detached on drop.
+struct Mounted(PathBuf);
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.0)
+            .output();
+    }
+}
+
+fn hdiutil(args: &[&std::ffi::OsStr]) {
+    let output = std::process::Command::new("hdiutil")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "hdiutil {args:?}: {output:?}");
+}
+
+#[test]
+fn a_nested_mount_is_another_volume_and_scans_on_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("volume.dmg");
+    let mount = dir.path().join("root/mnt");
+    fs::create_dir_all(&mount).unwrap();
+    write(&dir.path().join("root/beside"), 2_000);
+    hdiutil(&[
+        "create".as_ref(),
+        "-size".as_ref(),
+        "8m".as_ref(),
+        "-fs".as_ref(),
+        "APFS".as_ref(),
+        "-volname".as_ref(),
+        "CompactorTest".as_ref(),
+        "-layout".as_ref(),
+        "NONE".as_ref(),
+        image.as_os_str(),
+    ]);
+    hdiutil(&[
+        "attach".as_ref(),
+        "-nobrowse".as_ref(),
+        "-noautoopen".as_ref(),
+        "-mountpoint".as_ref(),
+        mount.as_os_str(),
+        image.as_os_str(),
+    ]);
+    let _mounted = Mounted(mount.clone());
+    write(&mount.join("inside/file"), 300_000);
+
+    let (mut scan, events) = scan(&dir.path().join("root"));
+    let mnt = find(&scan.read(), "mnt");
+    {
+        let tree = scan.read();
+        let entry = tree.entry(mnt).unwrap();
+        assert_eq!((entry.state(), entry.items()), (State::OtherVolume, 0));
+        assert_eq!(entry.sizes(), Sizes::default());
+        assert_eq!(tree.totals().logical, 2_000);
+    }
+    // A rescan of the mount point keeps it closed.
+    let job = scan.rescan(mnt);
+    wait(&events, job);
+    assert_eq!(scan.read().entry(mnt).unwrap().state(), State::OtherVolume);
+    assert_consistent(&scan.read());
+
+    // Its own scan is a volume root: the header has the image's figures.
+    let (own, _) = self::scan(&mount);
+    let tree = own.read();
+    let volume = tree.volume().expect("a volume root has figures");
+    assert_eq!(volume.mount_point, fs::canonicalize(&mount).unwrap());
+    assert!(volume.used >= tree.totals().disk);
+    // The image's own metadata is more than 1% of what it holds.
+    assert_eq!(
+        tree.not_accounted_for(),
+        Some(volume.used - tree.totals().disk)
+    );
+    assert_eq!(tree.totals().logical, 300_000);
+}
+
+/// Reads `/` until its first rows exist, then rescans `/System`, a few seconds on the sealed
+/// system volume.
+#[test]
+#[ignore]
+fn system_volumes_is_not_descended_when_scanning_the_disk() {
+    let (sender, events) = mpsc::channel();
+    let (mut scan, first) = Scan::start("/", ScanOptions::default(), move |event| {
+        let _ = sender.send(event);
+    })
+    .unwrap();
+    while find_child(&scan.read(), "System").is_none() {
+        events.recv().unwrap();
+    }
+    scan.cancel();
+    wait(&events, first);
+    let system = find_child(&scan.read(), "System").unwrap();
+    let job = scan.rescan(system);
+    assert_eq!(wait(&events, job), Outcome::Finished);
+    let tree = scan.read();
+    let volumes = tree
+        .children(system)
+        .find(|child| tree.entry(*child).unwrap().name() == "Volumes")
+        .unwrap();
+    let entry = tree.entry(volumes).unwrap();
+    assert_eq!((entry.state(), entry.items()), (State::OtherVolume, 0));
+    assert!(tree.entry(system).unwrap().items() > 10_000);
+}
+
+fn find_child(tree: &Tree, name: &str) -> Option<EntryId> {
+    tree.children(tree.root())
+        .find(|child| tree.entry(*child).unwrap().name() == name)
+}
+
 /// Needs `scripts/fixtures.sh correctness` and `COMPACTOR_FIXTURES`.
 #[test]
 #[ignore]
