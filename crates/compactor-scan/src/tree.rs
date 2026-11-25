@@ -436,7 +436,10 @@ impl Tree {
         let Some(key) = self.link_keys.remove(&id) else {
             return;
         };
-        let group = self.links.get_mut(&key).expect("a link key has its group");
+        // Gone when its counted path left first in a subtree that holds all its paths.
+        let Some(group) = self.links.get_mut(&key) else {
+            return;
+        };
         if group.counted != id {
             group.others.retain(|other| *other != id);
             return;
@@ -611,6 +614,27 @@ pub(crate) mod tests {
         );
         assert_eq!(tree.entry(tree.root()).unwrap().items(), 1);
         assert!(tree.links.is_empty());
+    }
+
+    #[test]
+    fn removing_a_subtree_that_reaches_the_counted_link_first_drops_the_file() {
+        // `a` is older than `b`, so the subtree is walked `b` first, where `one` is counted.
+        let mut tree = TreeBuilder::new("/r")
+            .dir("x/a")
+            .hard_link("x/b/one", 4096, 4000, 7)
+            .hard_link("x/a/two", 4096, 4000, 7)
+            .file("z", 1, 1)
+            .build();
+        assert!(tree.remove(find(&tree, "x")));
+        assert_eq!(
+            tree.totals(),
+            Sizes {
+                disk: 1,
+                logical: 1
+            }
+        );
+        assert!(tree.links.is_empty() && tree.link_keys.is_empty());
+        assert_consistent(&tree);
     }
 
     #[test]
