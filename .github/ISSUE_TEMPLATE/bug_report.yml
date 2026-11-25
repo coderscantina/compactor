@@ -1,0 +1,84 @@
+name: Bug report
+description: Something isn't working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. A report someone can reproduce without guessing saves hours. Fill in as much as you can.
+
+        Do not paste real file listings from your disk. Replace private names with placeholders.
+  - type: input
+    id: version
+    attributes:
+      label: Compactor version
+      description: The release tag you run, or the commit SHA if you built from source.
+      placeholder: "abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area affected
+      options:
+        - Scan (wrong sizes, missing items, slow or stuck)
+        - Columns and navigation
+        - Basket (preview, apply, trash or delete)
+        - Reclaimable hints and rules.toml
+        - Permissions and Full Disk Access
+        - Root helper
+        - Picker and preferences
+        - Find, palette and actions
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "14.7"
+    validations:
+      required: true
+  - type: input
+    id: mac-model
+    attributes:
+      label: Mac model
+      description: Model and chip, for example MacBook Pro 14-inch, M1 Pro.
+      placeholder: MacBook Pro 14-inch, M1 Pro, 32 GB
+    validations:
+      required: true
+  - type: input
+    id: volume
+    attributes:
+      label: Volume
+      description: What you scanned. File system, internal or external, and roughly how many files.
+      placeholder: Internal APFS SSD, about 2 million files
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Be specific. What did you scan, press or apply?
+      placeholder: |
+        1. Scan ...
+        2. Press ...
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant log lines or screenshots. Hide private file names and paths. This field is rendered as code automatically.
+      render: shell

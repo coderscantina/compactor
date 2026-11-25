@@ -1,0 +1,137 @@
+<div align="center">
+
+# Compactor
+
+**Find what eats your disk, with the keyboard. Get the space back safely.**
+
+A native macOS app that shows where disk space goes and removes what you mark. Size-sorted columns fill in while the scan runs, a basket previews every change before anything is deleted, and developer clutter like `node_modules` and `target` is tagged for you. Written in Rust with gpui. Everything runs on your Mac.
+
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Status](https://img.shields.io/badge/status-in%20development-orange.svg)](docs/milestones/README.md)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey?logo=apple)](#install)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white)](#build-from-source)
+
+[Why Compactor](#why-compactor) · [Keyboard](#keyboard) · [Install](#install) · [Roadmap](docs/milestones/README.md) · [Contributing](CONTRIBUTING.md)
+
+<!-- Screenshot goes here once the scan window exists: docs/assets/scan-window.png at 1100x700, dark theme. -->
+
+</div>
+
+> [!NOTE]
+> Compactor is in development. The repo holds the plan, the contracts and the design, and no code yet. Nothing below is built, and nothing is measured.
+
+Your disk is full, and you want to know why in the next ten seconds. Compactor scans a drive or a folder, lists the biggest things first, and lets you walk down into them without lifting your hands from the keyboard. Mark what you don't need, check the preview, apply.
+
+It is inspired by OmniDiskSweeper, which did this job well for years. Compactor is a new, open source take on it, aimed at developers first.
+
+## Why Compactor
+
+- **Columns sorted by size.** Miller columns, largest first, with a bar on every row showing its share of the parent. Size is the only sort order. You see the answer without choosing a view.
+- **Rows appear while the scan runs.** The scan streams into the window and the numbers grow in place. You can start digging before it finishes.
+- **Nothing is deleted by one key.** Space marks an item and puts it in the basket on the right. The basket previews the change: what is removed, where it goes (Trash or permanent) and how much it frees. Nothing happens until you review and apply.
+- **It knows what is safe to rebuild.** Folders like `node_modules`, Rust `target`, Xcode DerivedData and package caches get a tag. One lens lists every match in the scan by size, with the total.
+- **Honest numbers.** Sizes are space on disk, and one key switches to logical size. Hard links count once. The volume header shows used, free and purgeable, and the root column has a row for space the scan could not account for.
+- **Keyboard first.** Arrows or `hjkl`, Space to mark, `/` to filter, `Cmd+F` to fuzzy find across the whole scan, and a command palette that lists every action with its shortcut.
+- **Small and private.** One app, no daemon, no menu bar item, no background work when no window is open. No telemetry and no crash reporting. Scan data stays in memory and is never written to disk.
+
+## Keyboard
+
+One key map, shown in the command palette and in the footer of every window. Single letters act only while a column or the basket has focus, never in a text field.
+
+| Key | Action |
+| --- | --- |
+| Up, Down, `k`, `j` | Move in the column |
+| Right, `l`, Enter | Open the folder in the next column |
+| Left, `h` | Back to the parent column |
+| Space | Mark or unmark for the basket |
+| `Y`, `Cmd+Y` | Quick Look |
+| `/` | Filter the current column |
+| `Cmd+F` | Fuzzy find in the whole scan |
+| `Cmd+Shift+G` | Go to path |
+| `Cmd+K` | Command palette |
+| `B` | Move focus to the basket and back |
+| `Cmd+Enter` | Review and apply the basket |
+| `R` | Rescan the selected item or folder |
+| `Cmd+Shift+R` | Rescan the whole window |
+| `Cmd+R` | Reveal in Finder |
+| `Cmd+T` | Open in terminal |
+| `Cmd+C` | Copy path |
+| `Cmd+Shift+C` | Copy a summary of the current column |
+| `Cmd+I` | Toggle space on disk and logical size |
+| `Cmd+L` | Reclaimable lens |
+| `Cmd+N` | Show the picker |
+| `Cmd+O` | Choose a folder to scan |
+| Esc | Close the topmost thing: palette or dialog, then filter, then lens |
+
+The map is in the [design doc](docs/design.md#key-map).
+
+## Reclaimable rules
+
+Compactor ships with rules for folders that a tool can rebuild or download again. You add your own in `~/.config/compactor/rules.toml`:
+
+```toml
+[[rule]]
+label   = "Rust build output"
+match   = "target"
+sibling = "Cargo.toml"
+
+[[rule]]
+label = "Nuxt cache"
+match = ".nuxt"
+```
+
+- `match` is a directory name, a glob like `cmake-build-*`, or a path starting with `~/`.
+- `sibling` is optional. It names a file that must sit next to the match, so `target` only counts beside `Cargo.toml`.
+- Your rules are added to the built-in ones. A broken file is reported with its line number, and the scan runs with the built-in rules only.
+
+Docker's disk image and `~/Library/Caches` as a whole are not built in. Removing them can lose data or break running apps. The full format and the built-in list are in the [rules contract](docs/contracts/rules.md).
+
+## Permissions and the root helper
+
+macOS keeps some folders from other apps, such as Mail and Messages, behind Full Disk Access. Compactor does not ask for it up front. A scan reads what it can and marks blocked folders with a lock. One hint offers to open the Full Disk Access settings pane.
+
+Some folders stay blocked even then, because root or another user owns them. For those, Compactor can install a small helper that runs as root. It is optional and off until you need it:
+
+- Nothing is installed at first launch. The app offers the helper after a scan that hit folders Full Disk Access doesn't cover, and enabling it shows one admin password prompt.
+- The helper answers two requests: read a directory's entries, and delete the paths you applied in the basket. It never returns file contents.
+- Deleting through the helper is permanent, and the basket preview says so.
+- It accepts connections only from the signed Compactor app, refuses protected paths such as `/System` and the volume root, and exits when idle.
+- A switch in settings removes it. Deleting the app leaves nothing running.
+
+The helper's request list is closed on purpose. The details are in the [helper protocol](docs/contracts/helper-protocol.md) and the [decision record](docs/decisions/0003-permissions-and-root-helper.md).
+
+## Install
+
+There is no release yet. The first one will be a signed and notarized DMG on [GitHub Releases](https://github.com/coderscantina/compactor/releases) and a Homebrew cask, for macOS 14 or newer. Nothing is published to crates.io.
+
+The app checks for the latest release at most once a day and shows a quiet notice with a link. The check sends nothing about you or your disk, and you can switch it off.
+
+## Build from source
+
+The Cargo workspace lands with [milestone 01](docs/milestones/01-contracts-fixtures-and-workspace.md), so there is nothing to build yet. This section gets the real commands when that milestone is done.
+
+## Status and roadmap
+
+The plan is nine milestones: contracts and workspace, the scanner, the scan window, the basket, reclaimable rules, the picker and preferences, find and the palette, the root helper, and a release gate. The [milestone index](docs/milestones/README.md) shows the order and the current status of each.
+
+The performance targets are set and not yet measured. Milestone 02 builds the scanner and its benchmark, and the numbers go into the evidence reports.
+
+Out of scope for the first release: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Start with the [contributing guide](CONTRIBUTING.md). It covers the gitmoji commit format, how to test code that deletes, and how we handle AI-assisted work. The [development docs](docs/README.md) hold the briefing, the contracts and the decisions.
+
+- [GitHub Issues](https://github.com/coderscantina/compactor/issues/new/choose) for bugs and feature requests
+
+Please report vulnerabilities privately, as described in the [security policy](SECURITY.md).
+
+## License
+
+Compactor is licensed under the [MIT license](LICENSE).
+
+---
+
+<div align="center">
+  <p>Maintained by <a href="https://github.com/badmike">badmike</a></p>
+</div>
