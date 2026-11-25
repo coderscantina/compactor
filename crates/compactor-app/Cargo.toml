@@ -24,6 +24,8 @@ libc = { workspace = true }
 # The window number `screencapture` needs, for the debug control channel. Same versions as gpui.
 objc2 = "0.6.5"
 raw-window-handle = "0.6.2"
+# NSFileManager.trashItemAtURL for the basket's move to the Trash. The version gpui already builds.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL", "NSDictionary"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

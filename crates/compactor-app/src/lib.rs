@@ -3,8 +3,10 @@
 //! With `COMPACTOR_CONTROL=1` the app also takes requests on a socket, see [`control`].
 
 pub mod actions;
+pub mod basket;
 pub mod control;
 pub mod format;
+pub mod fs_ops;
 pub mod scan_window;
 pub mod theme;
 pub mod ui;
@@ -22,7 +24,9 @@ pub fn run(folders: Vec<PathBuf>) {
         .run(move |cx| {
             theme::init(cx.window_appearance(), cx);
             actions::bind(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            basket::init(cx);
+            // Asks first when a basket holds items.
+            cx.on_action(|_: &Quit, cx| basket::quit(cx));
             cx.on_action(|_: &ChooseFolder, cx| choose_folder(cx));
             // milestone 06: brings the picker back.
             cx.on_action(|_: &ShowPicker, _| {});

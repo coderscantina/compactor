@@ -9,9 +9,12 @@
 //! - `size <id> <width> <height>`: resizes the window's content.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
 //! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection.
+//! - `basket <id>`: the basket's count, total, permanent switch, preview stage and items.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
 //!
-//! Nothing here deletes or changes files; the scan window has no delete path.
+//! Nothing here deletes or changes files. Keys can drive the basket to Apply, so while the channel
+//! is on, Apply refuses unless the scan root is inside the temporary folder, see
+//! [`may_delete_in`].
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -44,6 +47,15 @@ struct Job {
 /// Whether the environment asks for the control channel.
 pub fn enabled() -> bool {
     std::env::var_os("COMPACTOR_CONTROL").is_some_and(|value| value == "1")
+}
+
+/// Whether a basket may be applied in a scan of `root` while the control channel is on: only
+/// inside `$TMPDIR`, where agents generate the trees they delete.
+pub fn may_delete_in(root: &Path) -> bool {
+    let (Ok(temp), Ok(root)) = (std::env::temp_dir().canonicalize(), root.canonicalize()) else {
+        return false;
+    };
+    root != temp && root.starts_with(&temp)
 }
 
 /// Listens until the app quits. Prints the socket path, or why it could not open.
@@ -137,6 +149,7 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
             String::new()
         }),
         ["state", id] => in_window(id, cx, state).and_then(|state| state),
+        ["basket", id] => in_window(id, cx, basket).and_then(|basket| basket),
         ["screenshot", id, path] => {
             let path = PathBuf::from(path);
             match in_window(id, cx, |window, _| native_window(window)) {
@@ -231,7 +244,17 @@ fn keystroke(text: &str) -> Result<Keystroke, String> {
     })
 }
 
+fn basket(window: &mut Window, cx: &mut App) -> Reply {
+    let view = scan_window(window, cx)?;
+    let panel = view.read(cx).basket().ok_or("the window has no basket")?;
+    Ok(panel.read(cx).describe(cx))
+}
+
 fn state(window: &mut Window, cx: &mut App) -> Reply {
+    Ok(scan_window(window, cx)?.read(cx).describe())
+}
+
+fn scan_window(window: &mut Window, cx: &mut App) -> Result<gpui::Entity<ScanWindow>, String> {
     let root = window
         .root::<Root>()
         .flatten()
@@ -242,7 +265,7 @@ fn state(window: &mut Window, cx: &mut App) -> Reply {
         .clone()
         .downcast::<ScanWindow>()
         .map_err(|_| "not a scan window".to_string())?;
-    Ok(view.read(cx).describe())
+    Ok(view)
 }
 
 /// Runs `f` in the window with this id, or says that there is none.

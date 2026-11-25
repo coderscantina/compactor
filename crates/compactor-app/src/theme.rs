@@ -54,6 +54,8 @@ pub struct Palette {
     pub kbd_text: Rgba,
     pub danger: Rgba,
     pub accent: Accent,
+    /// The button of a permanent delete. Takes a white label.
+    pub danger_fill: Rgba,
 }
 
 /// The accent of one preset in one appearance.
@@ -160,6 +162,7 @@ impl Palette {
                 kbd_text: hex(0xa6aeba),
                 danger: hex(0xff6b63),
                 accent,
+                danger_fill: hex(0xc8281e),
             },
             Mode::Light => Palette {
                 frame: hex(0xeceef1),
@@ -178,6 +181,7 @@ impl Palette {
                 kbd_text: hex(0x4a515b),
                 danger: hex(0xc8281e),
                 accent,
+                danger_fill: hex(0xc8281e),
             },
         }
     }
@@ -201,6 +205,8 @@ pub const PATH_BAR_HEIGHT: Pixels = px(32.);
 pub const FOOTER_HEIGHT: Pixels = px(32.);
 /// Room for the window buttons in the transparent title bar.
 pub const TRAFFIC_LIGHTS: Pixels = px(84.);
+/// An item of the basket panel and the preview: name and size over its folder.
+pub const BASKET_ROW_HEIGHT: Pixels = px(48.);
 
 /// The theme of the app: what the user picked and what the system shows.
 pub struct Theme {
@@ -392,6 +398,10 @@ mod tests {
                 let ratio = contrast(p.accent.on_fill, p.accent.fill);
                 assert!(ratio >= 4.5, "{accent:?} label in {mode:?}: {ratio}");
                 assert!(contrast(p.kbd_text, p.kbd) >= 4.5, "keys in {mode:?}");
+                assert!(
+                    contrast(hex(0xffffff), p.danger_fill) >= 4.5,
+                    "danger in {mode:?}"
+                );
             }
         }
     }
