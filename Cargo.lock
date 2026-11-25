@@ -790,6 +790,12 @@ dependencies = [
 [[package]]
 name = "compactor-helper"
 version = "26.11.0"
+dependencies = [
+ "block2 0.6.2",
+ "compactor-scan",
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "compactor-scan"

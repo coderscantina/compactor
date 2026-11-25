@@ -1,10 +1,12 @@
 //! The seam for listing a directory through another source than the scanner's own read.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::attr::Meta;
+use crate::attr::{BulkReader, Listing, Meta};
 use crate::tree::{Kind, State};
 
 /// What the scanner needs to know about one directory entry.
@@ -43,4 +45,24 @@ impl RawEntry {
 pub trait DirSource: Send + Sync {
     /// Lists one directory, not recursive. Entries that vanish while reading are left out.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<RawEntry>>;
+}
+
+/// Lists the open directory `dir` with the scanner's own `getattrlistbulk` read, for the root
+/// helper's "read directory" request. Reads from the descriptor's current offset to the end.
+pub fn read_dir_at(dir: BorrowedFd<'_>) -> io::Result<Vec<RawEntry>> {
+    let mut reader = BulkReader::new();
+    let mut listing = Listing::default();
+    while reader.fill(dir, &mut listing)? > 0 {}
+    Ok(listing
+        .iter()
+        .map(|(name, meta)| RawEntry {
+            name: OsStr::from_bytes(name).to_os_string(),
+            kind: meta.kind,
+            disk: meta.disk,
+            logical: meta.logical,
+            nlink: meta.nlink.into(),
+            ino: meta.ino,
+            dev: meta.dev,
+        })
+        .collect())
 }

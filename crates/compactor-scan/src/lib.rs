@@ -20,6 +20,6 @@ pub mod rules;
 pub use builder::TreeBuilder;
 pub use rules::{Rule, RuleSet, RulesError};
 pub use scan::{Event, JobId, Outcome, Scan, ScanOptions};
-pub use source::{DirSource, RawEntry};
+pub use source::{DirSource, RawEntry, read_dir_at};
 pub use tree::{Entry, EntryId, Kind, RuleId, SizeMode, Sizes, State, Tree};
 pub use volume::Volume;
