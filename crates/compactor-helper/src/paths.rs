@@ -1,24 +1,20 @@
-//! Checking a requested path: its spelling, the no-follow walk down to it and the refused list.
+//! The refused list, checked against a requested path.
 //!
 //! A request path must be absolute and plain: no `.`, `..` or empty components. The helper
-//! opens it from `/` one component at a time with `O_NOFOLLOW | O_DIRECTORY`, so a symlink
-//! anywhere refuses the request. The refused list is checked twice: by spelling, ignoring ASCII
+//! opens it from `/` one component at a time with `O_NOFOLLOW | O_DIRECTORY`
+//! (`compactor_helper::walk`), so a symlink anywhere refuses the request. The refused list is checked twice: by spelling, ignoring ASCII
 //! case, and by the device and inode of every directory the walk opened, which catches every
 //! other spelling the file system accepts: firmlinks such as `/System/Volumes/Data/Users`,
 //! Unicode case folding and normalization, hard links.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, CString, OsStr};
-use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use compactor_helper::protocol::Failure;
-
-/// A directory's or file's identity: device and inode.
-pub type Identity = (u64, u64);
+use compactor_helper::walk::Identity;
 
 /// Trees nothing inside may go, and the one child each keeps open.
 const TREES: &[(&str, Option<&str>)] = &[
@@ -79,147 +75,8 @@ const ITSELF: &[&str] = &[
 /// Their contents may go, the folders themselves not.
 const TEMP_ROOT: &str = "/private/var/folders";
 
-const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-/// An autofs trigger that mounts a volume when opened. Missing from the libc crate.
-const DIR_MNTSTATUS_TRIGGER: u32 = 0x2;
-
 pub fn refused() -> Failure {
     Failure::new(libc::EPERM, "Refused: a protected system location")
-}
-
-/// The components of a plain absolute path. `/` has none.
-pub fn components(path: &Path) -> Result<Vec<&OsStr>, Failure> {
-    let bytes = path.as_os_str().as_bytes();
-    let Some(rest) = bytes.strip_prefix(b"/") else {
-        return Err(Failure::new(libc::EINVAL, "Not an absolute path"));
-    };
-    if rest.is_empty() {
-        return Ok(Vec::new());
-    }
-    rest.split(|byte| *byte == b'/')
-        .map(|part| match part {
-            b"" | b"." | b".." => Err(Failure::new(libc::EINVAL, "Not a plain absolute path")),
-            part if part.contains(&0) => Err(Failure::new(libc::EINVAL, "Not a valid path")),
-            part => Ok(OsStr::from_bytes(part)),
-        })
-        .collect()
-}
-
-/// The directories from `/` down to the last of `parts`, opened without following links.
-pub struct Walk {
-    /// The identity of `/` and of each directory opened after it.
-    pub chain: Vec<Identity>,
-    /// The last directory opened.
-    pub dir: OwnedFd,
-}
-
-/// Opens `/` and then each of `parts` in turn as a directory, never following a symlink.
-pub fn open_dirs(parts: &[&OsStr]) -> Result<Walk, Failure> {
-    let mut dir = open_at(None, OsStr::new("/")).map_err(|error| Failure::os(&error))?;
-    let mut chain = vec![identity(&dir).map_err(|error| Failure::os(&error))?];
-    for part in parts {
-        dir = open_at(Some(&dir), part).map_err(|error| match error.raw_os_error() {
-            Some(libc::ELOOP) | Some(libc::ENOTDIR) => {
-                Failure::new(libc::ELOOP, "Refused: the path goes through a symlink")
-            }
-            _ => Failure::os(&error),
-        })?;
-        chain.push(identity(&dir).map_err(|error| Failure::os(&error))?);
-    }
-    Ok(Walk { chain, dir })
-}
-
-/// Opens a directory `name` inside `dir`, or the absolute path `name` without one. Never
-/// follows a symlink in the last component.
-pub fn open_at(dir: Option<&OwnedFd>, name: &OsStr) -> io::Result<OwnedFd> {
-    let name = c_name(name)?;
-    let dir = dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
-    loop {
-        // SAFETY: a NUL-terminated name and an open directory or AT_FDCWD.
-        let fd = unsafe { libc::openat(dir, name.as_ptr(), DIR_FLAGS) };
-        if fd >= 0 {
-            // SAFETY: a new descriptor nothing else owns.
-            return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-pub fn c_name(name: &OsStr) -> io::Result<CString> {
-    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
-}
-
-pub fn identity(fd: &OwnedFd) -> io::Result<Identity> {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: an open descriptor and room for one stat.
-    if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fstat filled it.
-    let stat = unsafe { stat.assume_init() };
-    Ok((stat.st_dev as u64, stat.st_ino))
-}
-
-/// What `fstatat` without following links says about `name` in `dir`.
-pub struct Target {
-    pub identity: Identity,
-    pub is_dir: bool,
-}
-
-pub fn stat_at(dir: &OwnedFd, name: &OsStr) -> io::Result<Target> {
-    let name = c_name(name)?;
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: an open directory, a NUL-terminated name and room for one stat.
-    let result = unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            stat.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fstatat filled it.
-    let stat = unsafe { stat.assume_init() };
-    Ok(Target {
-        identity: (stat.st_dev as u64, stat.st_ino),
-        is_dir: stat.st_mode & libc::S_IFMT == libc::S_IFDIR,
-    })
-}
-
-/// Whether an open directory is the root of a mounted volume or an autofs trigger. Only the
-/// mount status tells: `/System/Volumes/Data` has the device id of `/`.
-pub fn is_mount_point(dir: BorrowedFd<'_>) -> io::Result<bool> {
-    let mut attrs = libc::attrlist {
-        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-        reserved: 0,
-        commonattr: 0,
-        volattr: 0,
-        dirattr: libc::ATTR_DIR_MOUNTSTATUS,
-        fileattr: 0,
-        forkattr: 0,
-    };
-    // The length of the returned data, then the mount status.
-    let mut buf = [0u32; 2];
-    // SAFETY: an open descriptor, and `buf` is valid for its size.
-    let result = unsafe {
-        libc::fgetattrlist(
-            dir.as_raw_fd(),
-            (&raw mut attrs).cast(),
-            buf.as_mut_ptr().cast(),
-            std::mem::size_of_val(&buf),
-            0,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(buf[1] & (libc::DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER) != 0)
 }
 
 /// One protected tree.
@@ -462,6 +319,7 @@ fn mount_points() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use compactor_helper::walk::{components, is_mount_point, open_dirs, stat_at};
 
     fn parts(path: &str) -> Vec<&OsStr> {
         components(Path::new(path)).unwrap()

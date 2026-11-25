@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use compactor_helper::protocol::{Failure, KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
 use compactor_helper::trust::{self, APP_REQUIREMENT};
+use compactor_helper::walk;
 use compactor_helper::xpc::{self, Connection, MACH_SERVICE_LISTENER, Object, XpcError};
 
 /// How long the helper waits for the next request before it exits.
@@ -127,9 +128,9 @@ fn answer(message: &Object, caller: &Path) -> Reply {
 
 /// Lists one directory, reached from `/` without following a link. Metadata only.
 fn read_dir(path: &Path) -> Result<Vec<compactor_scan::RawEntry>, Failure> {
-    let parts = paths::components(path)?;
-    let walk = paths::open_dirs(&parts)?;
-    compactor_scan::read_dir_at(walk.dir.as_fd()).map_err(|error| Failure::os(&error))
+    let parts = walk::components(path)?;
+    let dirs = walk::open_dirs(&parts)?;
+    compactor_scan::read_dir_at(dirs.dir.as_fd()).map_err(|error| Failure::os(&error))
 }
 
 fn touch() {

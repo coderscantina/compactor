@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use compactor_helper::protocol::Failure;
+use compactor_helper::walk;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_foundation::{NSError, NSFileManager, NSPOSIXErrorDomain, NSURL, NSUnderlyingErrorKey};
 
@@ -94,72 +96,44 @@ pub struct Incomplete {
 /// Deletes an item for good. Symlinks are removed, never followed. A folder's contents go
 /// first; an entry that can't be removed is skipped and the rest still goes. `cancel` stops
 /// between entries.
+///
+/// Every open is relative to an open folder and never follows a link (the walk of
+/// `compactor_helper::walk`, which the root helper uses too), so someone who can write inside
+/// the folder can't swap a subfolder for a link and redirect the delete to their victim's
+/// files. The delete stays on the item's volume.
 pub fn delete(path: &Path, cancel: &AtomicBool) -> Result<(), Incomplete> {
-    let mut walk = Walk {
-        cancel,
-        first_error: None,
-        removed: 0,
+    let incomplete = |failure: Failure, removed: u64| Incomplete {
+        error: failure.into(),
+        partial: removed > 0,
     };
-    walk.remove(path);
-    match walk.first_error {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Incomplete {
+            error: io::ErrorKind::Interrupted.into(),
+            partial: false,
+        });
+    }
+    let parts = walk::components(path).map_err(|failure| incomplete(failure, 0))?;
+    let Some((name, parents)) = parts.split_last() else {
+        return Err(incomplete(
+            Failure::new(libc::EINVAL, "Not a removable path"),
+            0,
+        ));
+    };
+    let parent = walk::open_dirs(parents)
+        .map_err(|failure| incomplete(failure, 0))?
+        .dir;
+    let target = match walk::stat_at(&parent, name) {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(incomplete(Failure::os(&error), 0)),
+    };
+    if !target.is_dir {
+        return walk::unlink(&parent, name, 0).map_err(|failure| incomplete(failure, 0));
+    }
+    let removal = walk::remove_dir(&parent, name, target.identity, cancel);
+    match removal.failure {
         None => Ok(()),
-        Some(error) => Err(Incomplete {
-            error,
-            partial: walk.removed > 0,
-        }),
-    }
-}
-
-struct Walk<'a> {
-    cancel: &'a AtomicBool,
-    first_error: Option<io::Error>,
-    removed: u64,
-}
-
-impl Walk<'_> {
-    /// Removes `path` and what is below it. Returns whether it is gone.
-    fn remove(&mut self, path: &Path) -> bool {
-        if self.cancel.load(Ordering::Relaxed) {
-            self.fail(io::ErrorKind::Interrupted.into());
-            return false;
-        }
-        let metadata = match std::fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
-            Err(error) => return self.fail(error),
-        };
-        let result = if metadata.is_dir() {
-            let mut emptied = true;
-            match std::fs::read_dir(path) {
-                Ok(children) => {
-                    for child in children {
-                        match child {
-                            Ok(child) => emptied &= self.remove(&child.path()),
-                            Err(error) => emptied = self.fail(error),
-                        }
-                    }
-                }
-                Err(error) => emptied = self.fail(error),
-            }
-            if !emptied {
-                return false;
-            }
-            std::fs::remove_dir(path)
-        } else {
-            std::fs::remove_file(path)
-        };
-        match result {
-            Ok(()) => {
-                self.removed += 1;
-                true
-            }
-            Err(error) => self.fail(error),
-        }
-    }
-
-    fn fail(&mut self, error: io::Error) -> bool {
-        self.first_error.get_or_insert(error);
-        false
+        Some(failure) => Err(incomplete(failure, removal.removed)),
     }
 }
 
@@ -216,13 +190,21 @@ mod tests {
 
     use super::*;
 
+    /// A temp folder by its real path: `/var` is a link, and a delete refuses a path through
+    /// one. Scan roots are canonical, so every item path is too.
+    fn temp() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        (dir, root)
+    }
+
     #[test]
     fn deletes_a_tree_without_following_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        let outside = dir.path().join("outside");
+        let (_dir, root) = temp();
+        let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("kept"), b"kept").unwrap();
-        let target = dir.path().join("target");
+        let target = root.join("target");
         std::fs::create_dir_all(target.join("inner")).unwrap();
         std::fs::write(target.join("inner/file"), b"x").unwrap();
         std::os::unix::fs::symlink(&outside, target.join("link")).unwrap();
@@ -234,8 +216,8 @@ mod tests {
 
     #[test]
     fn a_read_only_folder_stops_its_own_delete_but_not_its_siblings() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target");
+        let (_dir, root) = temp();
+        let target = root.join("target");
         std::fs::create_dir_all(target.join("locked")).unwrap();
         std::fs::write(target.join("locked/file"), b"x").unwrap();
         std::fs::write(target.join("loose"), b"x").unwrap();
@@ -251,11 +233,11 @@ mod tests {
 
     #[test]
     fn a_cancelled_delete_leaves_the_item() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("file"), b"x").unwrap();
-        let incomplete = delete(&dir.path().join("file"), &AtomicBool::new(true)).unwrap_err();
+        let (_dir, root) = temp();
+        std::fs::write(root.join("file"), b"x").unwrap();
+        let incomplete = delete(&root.join("file"), &AtomicBool::new(true)).unwrap_err();
         assert_eq!(incomplete.error.kind(), io::ErrorKind::Interrupted);
-        assert!(dir.path().join("file").exists());
+        assert!(root.join("file").exists());
     }
 
     #[test]

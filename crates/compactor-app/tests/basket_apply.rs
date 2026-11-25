@@ -13,6 +13,14 @@ use compactor_app::basket::{Basket, model};
 use compactor_app::fs_ops;
 use compactor_scan::{Event, Scan, ScanOptions, Sizes};
 
+/// A temp folder by its real path, as the app scans it: `/var` is a link, and a permanent
+/// delete refuses a path through one.
+fn temp() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    (dir, root)
+}
+
 fn write(path: &Path, bytes: usize) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, vec![7u8; bytes]).unwrap();
@@ -79,17 +87,14 @@ fn apply(scan: &Scan, names: &[&str], permanent: bool) -> Vec<(PathBuf, Outcome)
 
 #[test]
 fn three_folders_go_to_the_trash_and_the_tree_matches_a_fresh_scan() {
-    let dir = tempfile::tempdir().unwrap();
+    let (_dir, root) = temp();
     let names: Vec<String> = ["a", "b", "c"].iter().map(|name| unique(name)).collect();
     for (index, name) in names.iter().enumerate() {
-        write(
-            &dir.path().join(name).join("inner/file"),
-            10_000 * (index + 1),
-        );
-        write(&dir.path().join(name).join("other"), 3_000);
+        write(&root.join(name).join("inner/file"), 10_000 * (index + 1));
+        write(&root.join(name).join("other"), 3_000);
     }
-    write(&dir.path().join("kept/file"), 50_000);
-    let scan = scan(dir.path());
+    write(&root.join("kept/file"), 50_000);
+    let scan = scan(&root);
 
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let outcomes = apply(&scan, &names, false);
@@ -102,8 +107,8 @@ fn three_folders_go_to_the_trash_and_the_tree_matches_a_fresh_scan() {
         assert!(location.exists());
         trashed.push(location.clone());
     }
-    assert!(dir.path().join("kept/file").exists());
-    assert_eq!(scan.read().totals(), totals(dir.path()));
+    assert!(root.join("kept/file").exists());
+    assert_eq!(scan.read().totals(), totals(&root));
 
     for location in trashed {
         if let Err(error) = std::fs::remove_dir_all(&location) {
@@ -114,11 +119,11 @@ fn three_folders_go_to_the_trash_and_the_tree_matches_a_fresh_scan() {
 
 #[test]
 fn a_permanent_delete_removes_the_files() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join("gone/deep/file"), 40_000);
-    write(&dir.path().join("also/file"), 2_000);
-    write(&dir.path().join("kept/file"), 10_000);
-    let scan = scan(dir.path());
+    let (_dir, root) = temp();
+    write(&root.join("gone/deep/file"), 40_000);
+    write(&root.join("also/file"), 2_000);
+    write(&root.join("kept/file"), 10_000);
+    let scan = scan(&root);
 
     let outcomes = apply(&scan, &["gone", "also"], true);
     assert!(
@@ -126,19 +131,19 @@ fn a_permanent_delete_removes_the_files() {
             .iter()
             .all(|(_, outcome)| *outcome == Outcome::Deleted)
     );
-    assert!(!dir.path().join("gone").exists());
-    assert!(!dir.path().join("also").exists());
-    assert_eq!(scan.read().totals(), totals(dir.path()));
+    assert!(!root.join("gone").exists());
+    assert!(!root.join("also").exists());
+    assert_eq!(scan.read().totals(), totals(&root));
 }
 
 #[test]
 fn a_failing_item_reports_itself_and_the_rest_still_applies() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join("locked/file"), 20_000);
-    write(&dir.path().join("fine/file"), 30_000);
-    let locked = dir.path().join("locked");
+    let (_dir, root) = temp();
+    write(&root.join("locked/file"), 20_000);
+    write(&root.join("fine/file"), 30_000);
+    let locked = root.join("locked");
     std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o555)).unwrap();
-    let scan = scan(dir.path());
+    let scan = scan(&root);
 
     let outcomes = apply(&scan, &["locked", "fine"], true);
     std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o755)).unwrap();
@@ -156,6 +161,6 @@ fn a_failing_item_reports_itself_and_the_rest_still_applies() {
         }
     }
     assert!(locked.join("file").exists());
-    assert!(!dir.path().join("fine").exists());
-    assert_eq!(scan.read().totals(), totals(dir.path()));
+    assert!(!root.join("fine").exists());
+    assert_eq!(scan.read().totals(), totals(&root));
 }
