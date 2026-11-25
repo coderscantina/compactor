@@ -126,14 +126,15 @@ pub enum When {
     AccessHint,
 }
 
-/// Where the keyboard is. Hints of bindings in [`COLUMNS`] show only while the columns have it,
+/// Where the keyboard is. Hints of bindings in [`COLUMNS`] show only while the columns (or the
+/// lens, which binds the same keys) have it,
 /// and those in [`BASKET`] only while the basket has it, so a focused text field hides the
 /// single-letter keys.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Focus {
     Columns,
     Basket,
-    /// A text field, the lens or nothing.
+    /// A text field or nothing.
     #[default]
     Other,
 }

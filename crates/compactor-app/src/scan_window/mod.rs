@@ -540,7 +540,10 @@ impl ScanWindow {
         let lens = self.lens_open();
         let entry = self.acting_entry();
         let panel = self.basket().map(|panel| panel.read(cx));
-        let focus = if self.focus.is_focused(window) {
+        let lens_focused = self
+            .lens_focus()
+            .is_some_and(|handle| handle.contains_focused(window, cx));
+        let focus = if self.focus.is_focused(window) || lens_focused {
             Focus::Columns
         } else if panel.is_some_and(|panel| panel.is_focused(window)) {
             Focus::Basket
