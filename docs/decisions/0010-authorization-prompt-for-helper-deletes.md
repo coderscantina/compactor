@@ -17,7 +17,7 @@ Plain `sudo` and Finder ask for the password for the same act. Compactor shouldn
 
 ## Choice
 
-- The helper adds a custom right, `com.coderscantina.compactor.delete`, to the authorization database with `AuthorizationRightSet` the first time it runs as root. Its rule is `authenticate-admin`, not shared and with no timeout, so every Apply asks again.
+- The helper adds a custom right, `com.coderscantina.compactor.delete`, to the authorization database with `AuthorizationRightSet` the first time it runs as root. Its rule is written out instead of naming `authenticate-admin`, which macOS defines as shared with a timeout of 0: a user in the group `admin` with a password, not shared, no timeout and `allow-root` false, so every Apply asks again and the helper's check without interaction still sees the right.
 - Before an Apply that holds helper items, the app calls `AuthorizationCreate` and `AuthorizationCopyRights` for that right with `kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights`. macOS shows its own password or Touch ID sheet. The app turns the result into an `AuthorizationExternalForm` and sends it with the delete request.
 - The helper calls `AuthorizationCreateFromExternalForm` and `AuthorizationCopyRights` for the same right without interaction, and refuses the whole delete unless it succeeds. It frees the reference after the request. Read directory doesn't need it.
 - The delete request gets the 32-byte external form as a new field, and the protocol version goes up.

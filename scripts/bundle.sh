@@ -6,11 +6,15 @@
 #   scripts/bundle.sh --sign                Developer ID, hardened runtime, timestamp
 #   scripts/bundle.sh --dmg                 also dist/Compactor-<version>.dmg
 #   scripts/bundle.sh --notarize            sign, notarize the app and the DMG, staple both
+#   scripts/bundle.sh --notarize --keychain-profile=NAME
+#                                           the same, with notary credentials from the keychain
 #   scripts/bundle.sh --skip-build          bundle the release binaries already built
 #
 # --sign takes the Developer ID Application identity from MACOS_SIGN_IDENTITY, or the first one
-# in the keychain (`security find-identity -v -p codesigning`). --notarize needs APPLE_ID,
-# APPLE_TEAM_ID and APPLE_APP_PASSWORD, implies --dmg and submits to Apple.
+# in the keychain (`security find-identity -v -p codesigning`). --notarize implies --dmg and
+# submits to Apple. It takes the credentials from a profile stored once with
+# `xcrun notarytool store-credentials NAME`, or else from APPLE_ID, APPLE_TEAM_ID and
+# APPLE_APP_PASSWORD, as CI passes them.
 #
 # The app is not sandboxed and has no entitlements (packaging/macos/entitlements.plist).
 # The root helper is built with the app. compactor-helper goes to Contents/MacOS next to the app
@@ -37,6 +41,7 @@ universal=false
 sign=false
 dmg=false
 notarize=false
+profile=
 for arg in "$@"; do
   case "$arg" in
     --skip-build) build=false ;;
@@ -44,6 +49,7 @@ for arg in "$@"; do
     --sign) sign=true ;;
     --dmg) dmg=true ;;
     --notarize) notarize=true ;;
+    --keychain-profile=*) profile=${arg#*=} ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) fail "unknown argument $arg. See scripts/bundle.sh --help." ;;
   esac
@@ -52,9 +58,13 @@ done
 if $notarize; then
   sign=true
   dmg=true
-  for var in APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
-    [ -n "${!var:-}" ] || fail "--notarize needs $var"
-  done
+  if [ -z "$profile" ]; then
+    for var in APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+      [ -n "${!var:-}" ] || fail "--notarize needs --keychain-profile=NAME or $var"
+    done
+  fi
+elif [ -n "$profile" ]; then
+  fail "--keychain-profile only applies with --notarize"
 fi
 
 [ "$(uname -s)" = Darwin ] || fail "the app is bundled on macOS only"
@@ -165,7 +175,8 @@ codesign --verify --deep --strict "$app"
 
 # Submits a file to the notary service and waits; the log names any rejected binary.
 submit() {
-  local auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+  local auth=(--keychain-profile "$profile")
+  [ -n "$profile" ] || auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
   local result
   result=$(xcrun notarytool submit "$1" "${auth[@]}" --wait --output-format json)
   xcrun notarytool log "$(jq -r .id <<<"$result")" "${auth[@]}" >&2
