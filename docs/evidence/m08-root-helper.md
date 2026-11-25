@@ -233,10 +233,58 @@ CDHash=7ff8873c460f659b1f30f64056f88ecdff428323
 
 ### What remains
 
-- Any administrator, or a process running as one, still deletes as root without a password once the helper is approved. [0010](../decisions/0010-authorization-prompt-for-helper-deletes.md) proposes one system password prompt per Apply; it waits for Mike.
+- Any administrator, or a process running as one, still deletes as root without a password once the helper is approved. [0010](../decisions/0010-authorization-prompt-for-helper-deletes.md) proposes one system password prompt per Apply; it waits for Mike. Built since, see [Admin password per Apply](#admin-password-per-apply-0010).
 - The cdhash constraint and the admin check are shown in the per-user launchd domain and by unit tests. In the system domain, as root, they wait for Mike's password like the rest of the root criteria.
 - The `$in` form with two architectures is shown with a made-up second cdhash; a universal bundle was not built.
 - The scanner's own walk still takes listed names as they come. Only `read_dir_at`, the helper's read and the delete walk reject non-plain names.
+
+## Admin password per Apply (0010)
+
+Recorded 2026-11-25 on branch `task/helper-auth`, based on `3325db8`, with `CARGO_TARGET_DIR=$HOME/.cache/compactor-target-helper-auth`. Nothing was registered, nothing ran as root, no password prompt was shown, nothing was written to the authorization database. Every delete ran on generated trees in temp directories.
+
+### What was built
+
+- `crates/compactor-helper/src/auth.rs`: the delete right `com.coderscantina.compactor.delete`, the app's `Authorization::ask` (`AuthorizationCreate`, `AuthorizationCopyRights` with interaction allowed, extend rights and pre-authorize, `AuthorizationMakeExternalForm`, freed with destroy rights on drop), the helper's `authorized` check (`AuthorizationCreateFromExternalForm`, `AuthorizationCopyRights` with extend rights only, `AuthorizationFree` without destroying), and `register_right`, `right_exists`, `remove_right` around `AuthorizationRightSet`, `AuthorizationRightGet` and `AuthorizationRightRemove`. Raw FFI against `Security.framework`, which the helper already linked. No new crate.
+- Protocol version 3: the delete request carries the 32-byte external form after its tag, and the reply `Unauthorized` is new. Still two requests.
+- The helper refuses a delete with `Unauthorized` unless the right is in the database and the form holds it. As root it writes the right on the first delete of each run. `config.add.` is of the class `allow` on this Mac (`security authorizationdb read config.add.`), so any process may add a right that doesn't exist yet: the helper writes its own over it instead of trusting one that is there.
+- The right's rule, not `authenticate-admin` by name: that rule is `shared` true with `timeout` 0 (`security authorizationdb read authenticate-admin`). Shared, another process of the session could reuse the credential; with a timeout of 0 the credential expires right after the app's prompt and the helper's check, which can't prompt, would fail. The helper writes the same class `user` rule for the group `admin` with `shared` false, `allow-root` false (the helper is root), `session-owner` false and no `timeout`. A right missing from the database would fall to the default rule, admin credentials shared for 300 seconds, which is why the helper refuses then.
+- The basket's helper is now opened once per Apply (`basket::Helper`): `apply::run` asks before the first job when any job needs the helper, and not at all otherwise. **Order chosen**: the prompt comes first, right after the confirm, before anything is removed, so it never shows up halfway through an Apply and nothing has changed while it waits. Cancelled or denied, every helper item gets `Outcome::Unauthorized` and stays in the basket; the user's own items go as before. The result view says "No administrator's password was given, so the helper skipped N items. They stay in the basket." The review says "macOS asks for an administrator's password to remove N items." when the Apply will prompt.
+- Switching the helper off unregisters it, then removes the right on a thread of its own when it exists. That shows macOS's password prompt; cancelled, the right stays, harmless.
+- `probe` gained `delete-forged` and `delete-freed`. Its deletes only run with `test-trust`, so it can never show the real prompt.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Pass |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Pass |
+| `cargo clippy -p compactor-helper --all-targets --features test-trust -- -D warnings` | Pass |
+| `cargo clippy -p compactor-app --all-targets --features control -- -D warnings` | Pass |
+| `cargo test --workspace` | Pass, 152 tests |
+| `crates/compactor-helper/tests/trust.sh` | Pass, 31 checks, below |
+| `shellcheck crates/compactor-helper/tests/trust.sh` | Pass |
+
+New tests: `auth::tests::a_live_external_form_passes_the_check` (twice in a row, so the helper's free leaves the app's rights), `a_malformed_forged_or_freed_external_form_is_refused` (all zeros, a pattern, one byte flipped, a form whose authorization was dropped), `the_right_asks_an_admin_and_never_passes_root_or_shares` (the rule's keys); `tests::a_delete_without_a_valid_authorization_removes_nothing` in the helper binary; `protocol` round trips the authorization, rejects every truncation of it and a delete in the version 2 shape without one; `apply::tests::the_helper_is_opened_once_per_apply_and_only_for_its_items` and `a_cancelled_prompt_keeps_the_helper_items_and_removes_the_rest`. The auth tests use `system.burn`, a class `allow` right every Mac has, so they need no password.
+
+### Trust test
+
+Under `test-trust` the right is `system.burn`, so the probe gets a real authorization without a prompt and the helper checks a real external form over XPC. The new lines:
+
+```
+ok    a forged authorization: error unauthorized
+ok    a freed authorization: error unauthorized
+ok      the file stays: yes
+ok      a live authorization deletes it: deleted
+```
+
+The other 27 checks are unchanged and pass, among them the deletes of a file and a folder, now with an authorization.
+
+### Not verified
+
+- The prompt itself, its text, Touch ID, and cancel and wrong password in the real app: they need a person and an admin password, and a test must not show the prompt on this Mac.
+- `AuthorizationRightSet` as root, the right as `security authorizationdb read com.coderscantina.compactor.delete` would show it, and the helper's check of the real right with a credential from a real prompt. That the credential carries over without a second prompt rests on the rule having no timeout; shown only with the `allow` test right.
+- `AuthorizationRightRemove` on switching off: it asks for a password.
+- The result and review lines on screen: no screenshot was taken.
 
 ## Steps for Mike
 
@@ -246,6 +294,6 @@ Run these on your machine when you want to enable and check the helper. Steps 2 
 2. Make a root-owned test tree: `sudo mkdir -p /Library/CompactorTest/inner && sudo mkfile -n 64m /Library/CompactorTest/inner/big.bin && sudo chmod 700 /Library/CompactorTest`.
 3. Scan `/Library`: `CompactorTest` shows a lock. Open settings (Cmd+,), "Root helper", and switch it on. macOS shows the login items; approve "Compactor" there with your password. Settings then reads "Reads and removes what belongs to the system or others."
 4. Back in the scan window, select `CompactorTest` and rescan it (R): it now shows 64 MB instead of a lock.
-5. Mark `inner/big.bin`, review: it shows "Delete for good". Apply. Check that `sudo ls /Library/CompactorTest/inner` is empty, then `sudo rm -r /Library/CompactorTest`.
+5. Mark `inner/big.bin`, review: it shows "Delete for good" and the line about the password. Apply: macOS asks for your password once, reading "Compactor wants to delete items that belong to the system or other users." Cancel it first: the result says the helper skipped the item and it stays. Apply again and enter the password. Check that `sudo ls /Library/CompactorTest/inner` is empty, then `sudo rm -r /Library/CompactorTest`. `security authorizationdb read com.coderscantina.compactor.delete` shows the rule: class `user`, group `admin`, `shared` and `allow-root` false, no `timeout`.
 6. Wait 15 seconds: `sudo launchctl print system/com.coderscantina.compactor.helper | grep state` says `not running`.
-7. Switch the helper off in settings. `sudo launchctl print system/com.coderscantina.compactor.helper` then says it can't find the service.
+7. Switch the helper off in settings. macOS asks for your password to remove the right. `sudo launchctl print system/com.coderscantina.compactor.helper` then says it can't find the service, and `security authorizationdb read com.coderscantina.compactor.delete` fails.

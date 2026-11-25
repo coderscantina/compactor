@@ -9,7 +9,10 @@
 # under which both sides expect the test identifiers below instead of the production ones.
 # Nothing here is ever signed as the real app or helper: a surviving copy can't talk to a
 # real helper. Each probe is a copy of the probe example signed differently; only the signed
-# probe passes every check. Deletes run on a tree in a fresh temp directory only. The job is
+# probe passes every check. A delete carries an authorization for the delete right, which under
+# `test-trust` is `system.burn`, a right anyone gets without a prompt, so nothing asks for a
+# password and nothing is written to the authorization database. The real right's prompt needs
+# a person. Deletes run on a tree in a fresh temp directory only. The job is
 # booted out and every signed file removed on exit, and the end checks that none is left.
 set -euo pipefail
 
@@ -157,6 +160,11 @@ expect "signed client deletes a folder" deleted "$(probe signed delete "$work/tr
 expect "the tree is empty" 0 "$(find "$work/tree" -mindepth 1 | wc -l | tr -d ' ')"
 expect "a relative path" "failed 22 Not an absolute path" "$(probe signed delete tree)"
 expect "a refused path" "failed 1 Refused: a protected system location" "$(probe signed delete /usr/bin)"
+printf z >"$work/tree/kept"
+expect "a forged authorization" "error unauthorized" "$(probe signed delete-forged "$work/tree/kept")"
+expect "a freed authorization" "error unauthorized" "$(probe signed delete-freed "$work/tree/kept")"
+expect "  the file stays" yes "$([ -e "$work/tree/kept" ] && echo yes || echo no)"
+expect "  a live authorization deletes it" deleted "$(probe signed delete "$work/tree/kept")"
 
 # The helper exits once idle, and launchd starts it again on the next request.
 state() { launchctl print "$domain/$label" | sed -n 's/^[[:space:]]*state = //p' | head -n1; }

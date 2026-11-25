@@ -1,7 +1,9 @@
 //! What the app and the root helper share: the protocol of `docs/contracts/helper-protocol.md`,
-//! the XPC calls, the code signing checks, the app's client and the no-follow delete walk. The helper binary in `main.rs`
-//! adds the listener and the request handlers.
+//! the XPC calls, the code signing checks, the delete right and its prompt, the app's client
+//! and the no-follow delete walk. The helper binary in `main.rs` adds the listener and the
+//! request handlers.
 
+pub mod auth;
 pub mod client;
 pub mod protocol;
 pub mod trust;

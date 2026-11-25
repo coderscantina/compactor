@@ -2,7 +2,8 @@
 //!
 //! A message is an XPC dictionary with [`KEY_VERSION`] (uint64) and [`KEY_BODY`] (data). The body
 //! is a tag byte and the fields in order: integers little endian, a byte string as a `u32`
-//! length and the bytes, a list as a `u32` count and the items. Decoding checks every length
+//! length and the bytes, a list as a `u32` count and the items, the delete's authorization as
+//! its 32 bytes. Decoding checks every length
 //! against the bytes left, so a count can't make it allocate more than the message holds.
 
 use std::ffi::OsString;
@@ -11,9 +12,11 @@ use std::path::{Path, PathBuf};
 
 use compactor_scan::{Kind, RawEntry};
 
+use crate::auth::{EXTERNAL_FORM_LEN, ExternalForm};
+
 /// Raised whenever a request or reply changes shape. App and helper ship together, so a helper
 /// that sees another version was registered from an older or newer bundle.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 
 pub const KEY_VERSION: &std::ffi::CStr = c"version";
 pub const KEY_BODY: &std::ffi::CStr = c"body";
@@ -30,8 +33,12 @@ pub const MAX_PATH: usize = 16 * 1024;
 pub enum Request {
     /// Lists one directory, not recursive. Metadata only.
     ReadDir { path: PathBuf },
-    /// Deletes each path for good, with a result per path.
-    Delete { paths: Vec<PathBuf> },
+    /// Deletes each path for good, with a result per path. `authorization` is the external
+    /// form of the app's authorization for this Apply, which must hold the delete right.
+    Delete {
+        authorization: ExternalForm,
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// Why a path wasn't read or removed: the OS error number and a short sentence.
@@ -79,6 +86,8 @@ pub enum Reply {
     Malformed,
     /// The user running the app is not an administrator, so the helper does nothing for them.
     NotAdmin,
+    /// The delete's authorization doesn't hold the delete right: nothing was deleted.
+    Unauthorized,
 }
 
 const READ_DIR: u8 = 1;
@@ -90,6 +99,7 @@ const FAILED: u8 = 3;
 const UNKNOWN_VERSION: u8 = 4;
 const MALFORMED: u8 = 5;
 const NOT_ADMIN: u8 = 6;
+const UNAUTHORIZED: u8 = 7;
 
 impl Request {
     pub fn encode(&self) -> Vec<u8> {
@@ -99,8 +109,12 @@ impl Request {
                 out.u8(READ_DIR);
                 out.bytes(path.as_os_str().as_bytes());
             }
-            Request::Delete { paths } => {
+            Request::Delete {
+                authorization,
+                paths,
+            } => {
                 out.u8(DELETE);
+                out.0.extend_from_slice(authorization);
                 out.len(paths.len());
                 for path in paths {
                     out.bytes(path.as_os_str().as_bytes());
@@ -121,6 +135,7 @@ impl Request {
                 path: input.path()?,
             },
             DELETE => {
+                let authorization = input.take(EXTERNAL_FORM_LEN)?.try_into().ok()?;
                 let count = input.count(4)?;
                 if count == 0 || count > MAX_PATHS {
                     return None;
@@ -128,7 +143,10 @@ impl Request {
                 let paths = (0..count)
                     .map(|_| input.path())
                     .collect::<Option<Vec<_>>>()?;
-                Request::Delete { paths }
+                Request::Delete {
+                    authorization,
+                    paths,
+                }
             }
             _ => return None,
         };
@@ -178,6 +196,7 @@ impl Reply {
             Reply::UnknownVersion => out.u8(UNKNOWN_VERSION),
             Reply::Malformed => out.u8(MALFORMED),
             Reply::NotAdmin => out.u8(NOT_ADMIN),
+            Reply::Unauthorized => out.u8(UNAUTHORIZED),
         }
         out.0
     }
@@ -225,6 +244,7 @@ impl Reply {
             UNKNOWN_VERSION => Reply::UnknownVersion,
             MALFORMED => Reply::Malformed,
             NOT_ADMIN => Reply::NotAdmin,
+            UNAUTHORIZED => Reply::Unauthorized,
             _ => return None,
         };
         input.0.is_empty().then_some(reply)
@@ -327,6 +347,7 @@ mod tests {
                 path: "/private/var/root".into(),
             },
             Request::Delete {
+                authorization: std::array::from_fn(|index| index as u8),
                 paths: vec![
                     "/a".into(),
                     PathBuf::from(OsString::from_vec(b"/\xff".to_vec())),
@@ -343,6 +364,7 @@ mod tests {
             Reply::UnknownVersion,
             Reply::Malformed,
             Reply::NotAdmin,
+            Reply::Unauthorized,
         ];
         for reply in replies {
             assert_eq!(Reply::decode(&reply.encode()), Some(reply));
@@ -352,6 +374,7 @@ mod tests {
     #[test]
     fn malformed_bodies_are_rejected_without_allocating_for_their_counts() {
         let good = Request::Delete {
+            authorization: [7; EXTERNAL_FORM_LEN],
             paths: vec!["/a".into()],
         }
         .encode();
@@ -360,11 +383,17 @@ mod tests {
             assert_eq!(Request::decode(&good[..len]), None, "{len}");
         }
         assert_eq!(Request::decode(&[good.as_slice(), &[0]].concat()), None);
-        // A count of four billion paths in a body of nine bytes.
-        assert_eq!(
-            Request::decode(&[DELETE, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
-            None
-        );
+        // A delete without the authorization, as protocol version 2 sent it.
+        let mut unauthorized = Writer::default();
+        unauthorized.u8(DELETE);
+        unauthorized.len(1);
+        unauthorized.bytes(b"/a");
+        assert_eq!(Request::decode(&unauthorized.0), None);
+        // A count of four billion paths in a body of 41 bytes.
+        let mut huge = vec![DELETE];
+        huge.extend_from_slice(&[0; EXTERNAL_FORM_LEN]);
+        huge.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]);
+        assert_eq!(Request::decode(&huge), None);
         assert_eq!(Reply::decode(&[ENTRIES, 0xff, 0xff, 0xff, 0xff]), None);
         // Unknown tags, empty and NUL-holding paths, too many paths.
         assert_eq!(Request::decode(&[9]), None);
@@ -379,6 +408,7 @@ mod tests {
         assert_eq!(read(&vec![b'a'; MAX_PATH + 1]), None);
         let mut many = Writer::default();
         many.u8(DELETE);
+        many.0.extend_from_slice(&[0; EXTERNAL_FORM_LEN]);
         many.len(MAX_PATHS + 1);
         for _ in 0..=MAX_PATHS {
             many.bytes(b"/a");

@@ -117,7 +117,7 @@ const fn requirement(text: &str) -> &CStr {
     }
 }
 
-type CFTypeRef = *const c_void;
+pub(crate) type CFTypeRef = *const c_void;
 type OSStatus = i32;
 
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
@@ -183,7 +183,7 @@ unsafe extern "C" {
 }
 
 /// Releases a Core Foundation object on drop.
-struct Cf(CFTypeRef);
+pub(crate) struct Cf(pub(crate) CFTypeRef);
 
 impl Drop for Cf {
     fn drop(&mut self) {
@@ -210,7 +210,7 @@ pub enum Untrusted {
 }
 
 /// A Core Foundation string, owned.
-fn cf_string(text: &str) -> Result<Cf, Untrusted> {
+pub(crate) fn cf_string(text: &str) -> Result<Cf, Untrusted> {
     // SAFETY: valid UTF-8 bytes of the given length.
     let string = Cf(unsafe {
         CFStringCreateWithBytes(

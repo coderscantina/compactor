@@ -4,8 +4,9 @@
 //! launchd starts it when the app sends to its Mach service. Every new connection gets the
 //! app's code signing requirement before it is resumed, and every message is checked again by
 //! its audit token before anything in it is read, the code and the user behind it: the helper
-//! answers administrators only. The helper exits after
-//! [`IDLE`] without a request.
+//! answers administrators only. A delete also carries the app's authorization for the Apply,
+//! which must hold the delete right of `compactor_helper::auth`, or nothing is deleted. The
+//! helper exits after [`IDLE`] without a request.
 //!
 //! `--service <name>` listens on another Mach service. launchd only lets a process listen on
 //! the services its own plist names, so this serves the trust test, which runs the helper as
@@ -17,12 +18,13 @@ mod paths;
 
 use std::ffi::CString;
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use compactor_helper::auth::{self, ExternalForm};
 use compactor_helper::protocol::{Failure, KEY_BODY, KEY_VERSION, Reply, Request, VERSION};
 use compactor_helper::trust;
 use compactor_helper::walk;
@@ -116,16 +118,46 @@ fn answer(message: &Object, caller: &Path) -> Reply {
             Ok(entries) => Reply::Entries(entries),
             Err(failure) => Reply::Failed(failure),
         },
-        Some(Request::Delete { paths }) => {
-            let protected = paths::Protected::current(Some(caller));
-            Reply::Deleted(
-                paths
-                    .iter()
-                    .map(|path| delete::delete(path, &protected))
-                    .collect(),
-            )
-        }
+        Some(Request::Delete {
+            authorization,
+            paths,
+        }) => delete_all(&authorization, &paths, caller),
     }
+}
+
+/// Deletes `paths` if `authorization` holds the delete right, and nothing otherwise.
+fn delete_all(authorization: &ExternalForm, paths: &[PathBuf], caller: &Path) -> Reply {
+    if !right_ready() || !auth::authorized(authorization) {
+        return Reply::Unauthorized;
+    }
+    let protected = paths::Protected::current(Some(caller));
+    Reply::Deleted(
+        paths
+            .iter()
+            .map(|path| delete::delete(path, &protected))
+            .collect(),
+    )
+}
+
+/// Whether the delete right is in the authorization database as the helper wrote it. As root
+/// the helper writes it on the first delete of each run, over anything another process may
+/// have added: adding a right needs no password. Run as the user, as in the trust test, it
+/// only looks.
+fn right_ready() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            return auth::right_exists();
+        }
+        match auth::register_right() {
+            Ok(()) => true,
+            Err(status) => {
+                eprintln!("compactor-helper: could not write the delete right: {status}");
+                false
+            }
+        }
+    })
 }
 
 /// Lists one directory, reached from `/` without following a link. Metadata only. A name that
@@ -196,5 +228,27 @@ mod tests {
             read_dir(&root.join("sub/..")).unwrap_err().errno,
             libc::EINVAL
         );
+    }
+
+    #[test]
+    fn a_delete_without_a_valid_authorization_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let victim = root.join("victim");
+        std::fs::write(&victim, b"x").unwrap();
+        for authorization in [
+            [0; auth::EXTERNAL_FORM_LEN],
+            [0xa5; auth::EXTERNAL_FORM_LEN],
+        ] {
+            assert_eq!(
+                delete_all(
+                    &authorization,
+                    std::slice::from_ref(&victim),
+                    Path::new("/x")
+                ),
+                Reply::Unauthorized
+            );
+        }
+        assert!(victim.exists());
     }
 }

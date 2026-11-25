@@ -27,7 +27,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt, dialog::DialogEntrance};
 
-pub use apply::HelperDelete;
+pub use apply::{Helper, HelperDelete};
 pub use model::{Basket, Destination, Item, MarkOrigin, Marked};
 pub use panel::BasketPanel;
 
@@ -98,25 +98,26 @@ impl LensMarker for LensMarks {
     }
 }
 
-struct Helper(HelperDelete);
+struct HelperGlobal(Helper);
 
-impl Global for Helper {}
+impl Global for HelperGlobal {}
 
-/// Sends the items the user can't remove to `delete`, for milestone 08's root helper.
-pub fn set_helper(delete: HelperDelete, cx: &mut App) {
-    cx.set_global(Helper(delete));
+/// Sends the items the user can't remove to `helper`, for milestone 08's root helper.
+pub fn set_helper(helper: Helper, cx: &mut App) {
+    cx.set_global(HelperGlobal(helper));
 }
 
 /// Lists the items the user can't remove as needing the helper again, after it was switched
 /// off.
 pub fn clear_helper(cx: &mut App) {
-    if cx.has_global::<Helper>() {
-        cx.remove_global::<Helper>();
+    if cx.has_global::<HelperGlobal>() {
+        cx.remove_global::<HelperGlobal>();
     }
 }
 
-fn helper(cx: &App) -> Option<HelperDelete> {
-    cx.try_global::<Helper>().map(|helper| helper.0.clone())
+fn helper(cx: &App) -> Option<Helper> {
+    cx.try_global::<HelperGlobal>()
+        .map(|helper| helper.0.clone())
 }
 
 /// Opens the preview of a filled basket.

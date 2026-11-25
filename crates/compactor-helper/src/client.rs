@@ -21,6 +21,8 @@ pub enum ClientError {
     Malformed,
     /// The user isn't an administrator, and the helper answers administrators only.
     NotAdmin,
+    /// The helper didn't accept the delete's authorization and deleted nothing.
+    Unauthorized,
     Other(String),
 }
 
@@ -32,6 +34,9 @@ impl fmt::Display for ClientError {
             ClientError::Version => f.write_str("The helper is out of date, register it again"),
             ClientError::Malformed => f.write_str("The helper sent an unreadable reply"),
             ClientError::NotAdmin => f.write_str("The helper only works for administrators"),
+            ClientError::Unauthorized => {
+                f.write_str("The helper didn't accept the administrator's password")
+            }
             ClientError::Other(text) => f.write_str(text),
         }
     }
@@ -124,6 +129,7 @@ impl Client {
         match reply.data(KEY_BODY).and_then(Reply::decode) {
             Some(Reply::UnknownVersion) => Err(ClientError::Version),
             Some(Reply::NotAdmin) => Err(ClientError::NotAdmin),
+            Some(Reply::Unauthorized) => Err(ClientError::Unauthorized),
             Some(Reply::Malformed) | None => Err(ClientError::Malformed),
             Some(reply) => Ok(reply),
         }

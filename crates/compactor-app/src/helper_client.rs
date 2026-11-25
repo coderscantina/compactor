@@ -6,7 +6,8 @@
 //! login items, where macOS asks for an admin password to approve it. Only while its status is
 //! enabled does the scanner read blocked folders through it and the basket send it the items
 //! the user can't remove. The client checks the helper's signature on every reply, see
-//! `compactor_helper::client`.
+//! `compactor_helper::client`. Each Apply that sends it items first gets the delete right of
+//! `compactor_helper::auth`, so macOS asks for an administrator's password once per Apply.
 
 use std::collections::HashMap;
 use std::io;
@@ -15,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use compactor_helper::auth::{self, AskError, Authorization, ExternalForm};
 use compactor_helper::client::{Client, ClientError};
 use compactor_helper::protocol::{Reply, Request};
 use compactor_scan::{DirSource, RawEntry};
@@ -28,6 +30,8 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{msg_send, rc::autoreleasepool};
 use objc2_foundation::{NSError, NSString};
 
+use crate::basket::HelperDelete;
+use crate::basket::apply::Outcome;
 use crate::fs_ops::{self, Access};
 use crate::platform::full_disk_access;
 use crate::scan_window::ScanWindow;
@@ -119,12 +123,33 @@ impl DirSource for HelperDirs {
     }
 }
 
+/// Opens the helper for one Apply on the Apply's thread: macOS asks for an administrator's
+/// password, and every delete of the Apply carries the answer. The authorization ends when the
+/// returned delete is dropped after the Apply.
+fn open() -> Result<HelperDelete, Outcome> {
+    let failed = |reason: String| Outcome::Failed {
+        reason,
+        partial: false,
+    };
+    if !ENABLED.load(Ordering::Relaxed) {
+        return Err(failed("The helper is off".into()));
+    }
+    let authorization = Authorization::ask().map_err(|error| match error {
+        AskError::Cancelled | AskError::Denied => Outcome::Unauthorized,
+        AskError::Failed(status) => failed(format!("The password prompt failed ({status})")),
+    })?;
+    Ok(Box::new(move |path| {
+        delete(path, authorization.external_form())
+    }))
+}
+
 /// Deletes one item for good through the helper.
-fn delete(path: &Path) -> io::Result<()> {
+fn delete(path: &Path, authorization: &ExternalForm) -> io::Result<()> {
     if !ENABLED.load(Ordering::Relaxed) {
         return Err(io::Error::other("The helper is off"));
     }
     match send(&Request::Delete {
+        authorization: *authorization,
         paths: vec![path.into()],
     })? {
         Reply::Deleted(mut results) if results.len() == 1 => {
@@ -236,12 +261,24 @@ fn register() -> Result<(), String> {
     })
 }
 
-/// Unregisters the helper. launchd stops it and removes its job.
+/// Unregisters the helper. launchd stops it and removes its job. The helper's delete right
+/// then goes from the authorization database on a thread of its own, since macOS asks for an
+/// administrator's password for that. Cancelled, the right stays, and it only ever asks for a
+/// password.
 fn unregister() -> Result<(), String> {
     call(|service| {
         // SAFETY: as in `register`.
         unsafe { msg_send![service, unregisterAndReturnError: _] }
-    })
+    })?;
+    std::thread::spawn(|| {
+        if auth::right_exists()
+            && let Err(status) = auth::remove_right()
+            && status != auth::CANCELED
+        {
+            eprintln!("compactor: could not remove the helper's delete right: {status}");
+        }
+    });
+    Ok(())
 }
 
 fn call(method: impl FnOnce(&AnyObject) -> Result<(), Retained<NSError>>) -> Result<(), String> {
@@ -265,7 +302,7 @@ fn set_status(new: Status, cx: &mut App) {
     NOT_ADMIN.store(false, Ordering::Relaxed);
     if new == Status::Enabled {
         OUT_OF_DATE.store(false, Ordering::Relaxed);
-        basket::set_helper(Arc::new(delete), cx);
+        basket::set_helper(Arc::new(open), cx);
     } else {
         basket::clear_helper(cx);
     }
@@ -428,7 +465,9 @@ fn section(palette: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
         _ if OUT_OF_DATE.load(Ordering::Relaxed) => {
             "From another version of Compactor. Switch it off and on to register it again.".into()
         }
-        (None, Status::Enabled) => "Reads and removes what belongs to the system or others.".into(),
+        (None, Status::Enabled) => {
+            "Reads and removes what belongs to the system or others. Removing asks for an admin password.".into()
+        }
         (None, Status::RequiresApproval) => "Waiting for approval in the login items.".into(),
         (None, Status::NotRegistered) if !*IN_APPLICATIONS => MOVE_TO_APPLICATIONS.into(),
         (None, Status::NotRegistered) => "Off. Turning it on asks for an admin password.".into(),

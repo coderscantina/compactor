@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::WindowExt;
 
-use super::apply::{self, HelperDelete, Job, Outcome, Skip};
+use super::apply::{self, Helper, Job, Outcome, Skip};
 use super::model::Destination;
 use super::panel::BasketPanel;
 use super::parts::{self, Tone};
@@ -46,7 +46,7 @@ pub struct Preview {
     scan_window: WeakEntity<ScanWindow>,
     /// Whether the user can remove each item, read when the preview opened.
     access: HashMap<PathBuf, Access>,
-    helper: Option<HelperDelete>,
+    helper: Option<Helper>,
     stage: Stage,
     focus: FocusHandle,
     _apply: Option<Task<()>>,
@@ -79,7 +79,10 @@ struct Figures {
     permanent_count: usize,
     trash_count: usize,
     trash: u64,
+    /// Items that need the helper and will be skipped without it.
     helper_count: usize,
+    /// Items the helper will remove, after the password prompt.
+    password_count: usize,
 }
 
 #[derive(Default)]
@@ -90,6 +93,8 @@ struct Report {
     failed: Vec<(SharedString, String)>,
     skipped: Vec<(SharedString, String)>,
     stopped: usize,
+    /// Helper items kept because the administrator's password wasn't given.
+    unauthorized: usize,
     /// Why nothing was tried.
     refused: Option<String>,
     /// Where the trashed items went, with their sizes, for deleting them from the Trash.
@@ -155,6 +160,7 @@ impl Preview {
             trash_count: 0,
             trash: 0,
             helper_count: 0,
+            password_count: 0,
         };
         for item in basket.items() {
             let size = item.sizes.get(mode);
@@ -163,6 +169,7 @@ impl Preview {
                 figures.helper_count += usize::from(matches!(access, Access::NeedsHelper(_)));
                 continue;
             }
+            figures.password_count += usize::from(matches!(access, Access::NeedsHelper(_)));
             figures.after_trash += size;
             match destination(basket.destination(item), access) {
                 Destination::Permanent => {
@@ -370,6 +377,7 @@ impl Preview {
                     Some(Outcome::Failed { reason, .. }) => {
                         report.failed.push((name, reason.clone()))
                     }
+                    Some(Outcome::Unauthorized) => report.unauthorized += 1,
                     Some(Outcome::Cancelled) | None => report.stopped += 1,
                 }
                 if outcome.as_ref().is_some_and(Outcome::removed) {
@@ -523,6 +531,17 @@ impl Preview {
                     .child(format!(
                         "{} can't be removed without the helper and will be skipped.",
                         format::items(figures.helper_count as u64)
+                    )),
+            );
+        }
+        if figures.password_count > 0 {
+            stage = stage.child(
+                div()
+                    .text_size(TEXT_SM)
+                    .text_color(palette.muted)
+                    .child(format!(
+                        "macOS asks for an administrator's password to remove {}.",
+                        format::items(figures.password_count as u64)
                     )),
             );
         }
@@ -721,6 +740,17 @@ impl Preview {
                     .child(format!(
                         "Stopped before {}. They stay in the basket.",
                         format::items(report.stopped as u64)
+                    )),
+            );
+        }
+        if report.unauthorized > 0 {
+            stage = stage.child(
+                div()
+                    .text_size(TEXT_SM)
+                    .text_color(palette.muted)
+                    .child(format!(
+                        "No administrator's password was given, so the helper skipped {}. They stay in the basket.",
+                        format::items(report.unauthorized as u64)
                     )),
             );
         }
