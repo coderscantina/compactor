@@ -194,8 +194,8 @@ pub const ICON_SM: Pixels = px(14.);
 /// Height of one row in a column.
 pub const ROW_HEIGHT: Pixels = px(36.);
 /// Two columns and the basket fill the 720 px minimum width exactly.
-pub const COLUMN_WIDTH: Pixels = px(244.);
-pub const BASKET_WIDTH: Pixels = px(232.);
+pub const COLUMN_WIDTH: Pixels = px(252.);
+pub const BASKET_WIDTH: Pixels = px(216.);
 pub const HEADER_HEIGHT: Pixels = px(52.);
 pub const PATH_BAR_HEIGHT: Pixels = px(32.);
 pub const FOOTER_HEIGHT: Pixels = px(32.);

@@ -3,7 +3,7 @@
 
 use compactor_scan::{SizeMode, Tree};
 use gpui::{
-    Div, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, Styled, div,
+    Div, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, Pixels, Styled, div,
     prelude::FluentBuilder, px,
 };
 
@@ -11,6 +11,8 @@ use super::{ScanWindow, target_name};
 use crate::format;
 use crate::theme::{HEADER_HEIGHT, Palette, TEXT_SM, TRAFFIC_LIGHTS};
 use crate::ui;
+
+const FIGURE_HEIGHT: Pixels = px(20.);
 
 pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
     let muted: Hsla = palette.muted.into();
@@ -46,38 +48,34 @@ pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(340.))
                 .flex()
-                .items_baseline()
-                .gap(px(12.))
+                .flex_col()
                 .child(
                     div()
-                        .flex_shrink_1()
-                        .min_w(px(96.))
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.strong)
                         .child(target_name(tree)),
                 )
                 .child(
-                    // The progress gives way before the name does.
                     div()
-                        .flex_shrink(8.)
-                        .min_w_0()
-                        .truncate()
-                        .font_features(ui::tabular())
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
                         .text_size(TEXT_SM)
                         .text_color(muted)
-                        .child(progress),
-                )
-                .when(blocked > 0, |line| {
-                    let text = if blocked == 1 {
-                        "1 folder blocked".to_string()
-                    } else {
-                        format!("{} folders blocked", format::count(blocked))
-                    };
-                    line.child(ui::note(Some("lock"), text, muted).font_features(ui::tabular()))
-                }),
+                        .font_features(ui::tabular())
+                        .child(div().flex_shrink_1().min_w_0().truncate().child(progress))
+                        .when(blocked > 0, |line| {
+                            let text = if blocked == 1 {
+                                "1 folder blocked".to_string()
+                            } else {
+                                format!("{} folders blocked", format::count(blocked))
+                            };
+                            line.child(ui::note(Some("lock"), text, muted))
+                        }),
+                ),
         )
         .child(figures(this, tree, palette))
 }
@@ -97,10 +95,10 @@ fn figures(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
                 .is_some_and(|root| root == volume.mount_point) =>
         {
             pairs.push((format::size(volume.used), "used"));
+            pairs.push((format::size(volume.free), "free"));
             if let Some(purgeable) = volume.purgeable {
                 pairs.push((format::size(purgeable), "purgeable"));
             }
-            pairs.push((format::size(volume.free), "free"));
             pairs.push((format::size(volume.capacity), "capacity"));
         }
         Some(volume) => {
@@ -109,13 +107,20 @@ fn figures(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
         }
         None => pairs.push((format::size(total), mode_label)),
     }
+    // Figures that don't fit wrap onto a hidden second line, so a narrow window drops them whole
+    // from the end: capacity first, used last.
     div()
-        .flex_none()
+        .flex_shrink_1()
+        .min_w_0()
+        .h(FIGURE_HEIGHT)
+        .overflow_hidden()
         .flex()
-        .items_baseline()
-        .gap(px(14.))
+        .flex_wrap()
+        .justify_end()
+        .gap_x(px(14.))
         .children(pairs.into_iter().map(|(value, label)| {
             div()
+                .h(FIGURE_HEIGHT)
                 .flex()
                 .items_baseline()
                 .gap(px(5.))

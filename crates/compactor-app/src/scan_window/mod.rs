@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Tree};
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Styled,
+    ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Styled,
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, div, point, px, size,
 };
@@ -109,8 +109,8 @@ pub struct ScanWindow {
     /// One scroll handle per column, keyed by the column's folder.
     lists: Vec<(EntryId, UniformListScrollHandle)>,
     columns_scroll: ScrollHandle,
-    /// The column count, focused column and strip width the sideways scroll was last set for.
-    strip: Option<(usize, usize, Pixels)>,
+    /// The column count, focused column and window size the scroll positions were last set for.
+    strip: Option<(usize, usize, Size<Pixels>)>,
     focus: FocusHandle,
     decorators: Vec<Decorator>,
     basket: BasketSlot,
@@ -366,17 +366,21 @@ impl ScanWindow {
     /// focused column's left edge. Runs when the columns, the focus or the width changed, so a
     /// sideways scroll by the user stays until then.
     fn keep_columns_in_view(&mut self, window: &Window) {
-        let width = window.viewport_size().width - BASKET_WIDTH;
         let layout = (
             self.navigator.columns().len(),
             self.navigator.active(),
-            width,
+            window.viewport_size(),
         );
         if self.strip == Some(layout) {
             return;
         }
+        let resized = self.strip.is_some_and(|(_, _, size)| size != layout.2);
         self.strip = Some(layout);
-        let (count, active, width) = layout;
+        let (count, active, size) = layout;
+        if resized {
+            self.reveal_selection();
+        }
+        let width = size.width - BASKET_WIDTH;
         let overflow = (COLUMN_WIDTH * count as f32 - width).max(px(0.));
         let x = overflow.min(COLUMN_WIDTH * active as f32);
         self.columns_scroll.set_offset(point(-x, px(0.)));
@@ -400,6 +404,12 @@ impl ScanWindow {
     /// Keeps the selection and the newest column in view after the user moved.
     fn after_move(&mut self, cx: &mut Context<Self>) {
         self.sync_lists();
+        self.reveal_selection();
+        cx.notify();
+    }
+
+    /// Scrolls the focused column so its selected row is in view.
+    fn reveal_selection(&self) {
         let active = self.navigator.active();
         if let (Some((_, list)), Some(index)) = (
             self.lists.get(active),
@@ -407,7 +417,6 @@ impl ScanWindow {
         ) {
             list.scroll_to_item(index, ScrollStrategy::Nearest);
         }
-        cx.notify();
     }
 
     fn navigate(

@@ -22,6 +22,23 @@ This document owns the visual rules and the key map. Mike's `app-design` skill s
 - **Scan window**, top to bottom: the header (target name, volume figures, scan progress), the columns with the basket panel on the right, a one-line path bar (path, size, item count, modified date of the selection), and a footer showing the keys that apply to the selection.
 - **Basket panel**: always visible on the right edge. Empty, it shows the scan's reclaimable total and how to mark. Filled, it lists the marked items by size with where each goes (Trash or permanent), the total freed, and the Apply button. Review opens the preview, see [0004](decisions/0004-staging-basket-with-preview-and-apply.md).
 
+## Facts from the build
+
+Milestone 03 settled these inside the defaults above. The tokens live in `crates/compactor-app/src/theme.rs`, which wins over the values copied here.
+
+- **Measures**: rows 36 px, columns 252 px, the basket panel 216 px, so two columns and the basket fill the 720 px minimum exactly. Header 52 px in the transparent title bar, path bar and footer 32 px each.
+- **Type sizes**: 15 px for names, sizes and values, 13 px for secondary lines (progress, labels after figures, notes, footer). Sizes in medium weight. Sizes are decimal as in Finder (1 KB is 1,000 bytes) with one decimal, TB above 1,000 GB, whole bytes under 1 KB.
+- **Surfaces**: frame (header, path bar, footer) is darkest in dark mode, the columns and the basket sit on the canvas one step lighter, hairlines between columns and around the panel. Light mode reverses the steps so the canvas is lighter than the frame.
+- **Accent presets**: each has a bar color per appearance and one fill with its label color. Orange bars `#ff7a1a` dark and `#ea580c` light, fill `#c2410c` with a white label. Amber, emerald and cyan fills take a near-black label. A test checks AA for text on every surface and for each fill's label.
+- **Row**: an 8 px mark gutter, the name, quiet notes, the size right-aligned in tabular figures, a chevron for folders that open. The bar is 3 px under the name in the accent's bar color, its length the share of the parent. In the root column of a volume the share is of the volume's used space, so the rows and "Not accounted for" add up.
+- **Quiet states**: "No access" with a lock, "Linked" with a link icon and a zero size, "Other volume" with a drive icon, "Rescanning" with a refresh icon while a rescan of the row runs. Blocked and other-volume rows show a faint dash for the size. In a tight row a note shrinks to its icon before the name gives way. "Not accounted for" is a muted row with a faint bar.
+- **Selection**: the column after the focused one previews the selected folder, as in Finder. The focused column's selection is the strongest text on the selection gray, other columns keep theirs on a quieter gray. Until the user moves, the selection follows the largest root entry while the scan runs. After a rescan the selection finds its way back by name.
+- **Sideways scroll**: the newest column ends at the right edge, never past the focused column's left edge. It is set when the columns, the focus or the window width change.
+- **Header**: two lines beside the window buttons. The name on top, under it the progress ("Scanning, 84,110 items so far", "1,001,010 items in 12.5 s") and "5 folders blocked" with a lock. Figures on the right lead with the value: used, free, purgeable when known and capacity for a volume, the folder total with "on disk" or "logical" and the volume's free space for a folder. A narrow window drops figures whole from the end.
+- **Path bar**: the path with its start cut off when long, then size with "on disk" or "logical", item count and "Modified" date. On "Not accounted for" it names the causes.
+- **Footer**: the hints of the key map that apply to the selection, in key map order. Hints that don't fit drop whole from the end.
+- **Basket slot**: empty, it says what the basket is and how to mark. Milestone 04 replaces the placeholder with the panel.
+
 ## Key map
 
 One map, shown in the command palette and the footer. Arrows and hjkl are equal everywhere.

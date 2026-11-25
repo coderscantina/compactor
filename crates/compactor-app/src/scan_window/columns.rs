@@ -95,7 +95,8 @@ fn row_data(
     cx: &App,
 ) -> Option<RowData> {
     let mode = this.navigator.mode();
-    let parent = tree.entry(column.dir())?.size(mode);
+    // On a volume root the rows are shares of the used space, the row not accounted for included.
+    let parent = tree.entry(column.dir())?.size(mode) + column.not_accounted_for().unwrap_or(0);
     let share = |size: u64| {
         if parent == 0 {
             0.0

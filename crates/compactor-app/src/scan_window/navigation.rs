@@ -352,6 +352,7 @@ impl Navigator {
     /// `resort`, sorts every column again. Columns whose folder is gone close.
     pub fn refresh(&mut self, tree: &Tree, resort: bool) -> Vec<Shift> {
         let mut shifts = Vec::new();
+        let follow_top = resort && !self.moved;
         let mut index = 0;
         while index < self.columns.len() {
             let dir = self.columns[index].dir;
@@ -378,6 +379,9 @@ impl Navigator {
                     column.select(column.selected_index.min(column.len() - 1));
                 }
             }
+            if index == 0 && follow_top && !column.is_empty() {
+                column.select(0);
+            }
             if let Some((row, from)) = before
                 && column.selected == Some(row)
                 && column.selected_index != from
@@ -391,11 +395,6 @@ impl Navigator {
             index += 1;
         }
         self.active = self.active.min(self.columns.len() - 1);
-        if resort && !self.moved && !self.columns[0].is_empty() {
-            self.columns[0].select(0);
-            self.columns.truncate(1);
-            self.active = 0;
-        }
         self.restore_held(tree);
         self.sync_preview(tree);
         shifts
@@ -561,7 +560,7 @@ mod tests {
         nav.refresh(&grown, false);
         assert_eq!(names(&grown, nav.active_column()), ["a", "b", "c"]);
         assert_eq!(name(&grown, nav.selected()), "a");
-        nav.refresh(&grown, true);
+        assert_eq!(nav.refresh(&grown, true), [], "nothing to scroll");
         assert_eq!(name(&grown, nav.selected()), "c");
 
         let mut nav = Navigator::new(&partial, SizeMode::Disk);
