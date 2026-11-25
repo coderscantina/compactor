@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod control;
 pub mod format;
+pub mod reclaimable;
 pub mod scan_window;
 pub mod theme;
 pub mod ui;
