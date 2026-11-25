@@ -42,7 +42,7 @@ Recorded 2026-11-25 on branch `t3/implement-root-helper`, based on `0446961` (mi
 | With the helper enabled (Mike's go), a scan of a root-owned test folder shows its size, and applying a basket with a root-owned generated file removes it | Waits for Mike's password. The same requests, read directory and delete, ran end to end over XPC through launchd with the helper running as the user (`trust.sh`). |
 | Switching the helper off in settings leaves no launchd job, shown with `launchctl print` | Waits for Mike's password. `unregisterAndReturnError:` is written and compiled, not run. |
 | The helper is not running when no request is in flight | Pass as the user: `trust.sh` shows the job `running` right after a request, `not running` 12 seconds later, and started again by the next request. As root this waits for Mike. |
-| The review's findings and their outcome are in the report | Self-review below. The separate agent's threat review the milestone asks for was not run: this task's brief said to start no subagents. It is still owed before the milestone closes. |
+| The review's findings and their outcome are in the report | Self-review below, and the separate agent's review with each finding's fix in [Security review and fixes](#security-review-and-fixes). |
 
 ## Trust test
 
@@ -121,7 +121,7 @@ Found while doing this:
 4. App, per reply: `SecCodeCreateWithXPCMessage` and `SecCodeCheckValidity` on the reply, then the reply's protocol version.
 5. launchd: the plist's `SpawnConstraint` (team id and identifier). A binary signed otherwise is killed with `OS_REASON_CODESIGNING` before it runs, shown in `trust.sh`.
 
-Both requirements: `identifier "<id>" and anchor apple generic and certificate leaf[subject.OU] = "3XA3ND2F7P"`, built from one `team!()` constant in `trust.rs`.
+Both requirements, as first built: `identifier "<id>" and anchor apple generic and certificate leaf[subject.OU] = "3XA3ND2F7P"`, built from one `team!()` constant in `trust.rs`. The security review below tightened them to the Developer ID form.
 
 ## Attacker self-review
 
@@ -136,7 +136,7 @@ Both requirements: `identifier "<id>" and anchor apple generic and certificate l
 | The helper staying alive | It exits 10 seconds after its last request, shown with `launchctl print`. A delete in progress keeps it alive until it ends. |
 | The app being debugged or injected | Both binaries use the hardened runtime with no entitlements: no `get-task-allow`, no `disable-library-validation`, no `allow-dyld-environment-variables`. A process that attaches anyway invalidates the code signature, which the per-message check sees. |
 | The helper not answering | **Changed**: the client first sent with `xpc_connection_send_message_with_reply_sync`, which waited for good when launchd couldn't start the helper. It now waits 30 seconds for a directory and 15 minutes for one delete, and after a failure the scanner stops asking until the status is read again. |
-| An older signed Compactor with a bug | Not prevented: any version signed by the team passes. The protocol version only catches a mismatch with this helper. |
+| An older signed Compactor with a bug | Not prevented at first. **Changed** after the security review: the helper refuses an app below `MIN_CLIENT_VERSION`, see below. |
 
 ## Not verified
 
@@ -144,7 +144,99 @@ Both requirements: `identifier "<id>" and anchor apple generic and certificate l
 - `SpawnConstraint` in the system domain. It was enforced for the per-user job; Apple documents it for SMAppService daemons.
 - The offer for blocked folders: it needs Full Disk Access granted to the bundle, which it doesn't have here. The basket path of the offer was shown.
 - The app binary's size change. The helper is 655 KB. The app adds the helper library and no new crates; its size was not compared against `0446961`.
-- The separate threat review the milestone asks for.
+- The separate threat review the milestone asks for. Done later, see [Security review and fixes](#security-review-and-fixes).
+
+## Security review and fixes
+
+A separate agent reviewed the helper read-only on 2026-11-25. Its findings were fixed on `milestone/v1`, one commit each, with `CARGO_TARGET_DIR=$HOME/.cache/compactor-target-main`. Nothing was registered, nothing ran as root, every delete ran on generated trees under `mktemp -d`.
+
+| # | Finding | Fix | Commit |
+| --- | --- | --- | --- |
+| 1, high | The debug control channel shipped in release builds and could drive Apply without a person; its only guard compared against `TMPDIR`, which the launching process sets. With the helper enabled that is a root delete. | The channel compiles only with the app's `control` feature, off by default. Without it `control`, `may_delete_in` and `listen` don't exist and no env var changes delete behavior. `bundle.sh` fails on a binary that contains `COMPACTOR_CONTROL`. | `995f4bc` |
+| 2, high | The helper authenticated the code, not the user: any local account could use an approved helper. | The helper reads the sender's euid from each message's audit token and replies `NotAdmin` unless the user is in the group `admin` (`getgrouplist`). The app shows "The helper only works for administrators". Protocol version 2. The password prompt per Apply is proposed in [0010](../decisions/0010-authorization-prompt-for-helper-deletes.md). | `0a95092` |
+| 3, medium | Refused-list gaps. | Trees: `/Library/{LaunchDaemons, LaunchAgents, PrivilegedHelperTools, Preferences, Keychains, Security, Extensions, SystemExtensions, StartupItems, Managed Preferences}`, `/private/var/{audit, at, vm, root}`. Itself: `/private/var/folders` and its first two levels, `/Users/Shared`, `/Library/Caches`, `/Library/Application Support`. `/cores` stays a tree. | `13fa806` |
+| 4, medium | The app's permanent delete resolved children by path, so a writer inside the tree could swap a folder for a link mid-walk. | The helper's no-follow walk moved into its library (`walk::remove_dir`); `fs_ops::delete` opens the parent from `/` without following links and removes through it. | `56871e0` |
+| 5a | The requirement accepted any team signature with the identifier. | Developer ID requirement as `codesign -d -r-` prints it, both directions. Each side also refuses a peer without the hardened runtime or with `get-task-allow`, `disable-library-validation` or `allow-dyld-environment-variables`. | `0405180` |
+| 5b | Any older signed app passed. | `MIN_CLIENT_VERSION = "26.11.0"` in `trust.rs`, compared with the caller's `CFBundleVersion`. Raised whenever a client-side security fix ships. | `0405180` |
+| 5c | `trust.sh` signed a generic probe and a debug helper with the production identifiers. | The `test-trust` feature swaps in `com.coderscantina.compactor.test` and `.helper.test`; the test signs only under those, and checks at the end that no signed file and no job is left. `bundle.sh` fails on a binary with the test identifiers. | `0405180` |
+| 5d | An older signed helper copied into the bundle would still run. | `bundle.sh` signs the helper, writes its cdhash per architecture into the plist's `SpawnConstraint` (`cdhash` with `$in`), then signs the app. launchd enforces it for a per-user job, see the trust test. | `8850bf2` |
+| 6, low | `getmntinfo` isn't thread-safe and requests run concurrently. | `getmntinfo_r_np`, the buffer owned and freed. | `f763211` |
+| 7, low | A tree deeper than about 250 levels couldn't go: one descriptor per level, soft limit 256. | The helper at startup and the app's delete raise `RLIMIT_NOFILE` to 10240 or the hard limit. Tested with 400 levels under a soft limit of 256, which fails with `EMFILE` without the raise. | `082e2d0` |
+| 8, low | Covered by 5a. | | `0405180` |
+| A, plausible | Listed names went straight into `openat` and `unlinkat`. | `compactor_scan::plain_name` rejects empty, `.`, `..`, `/` and NUL. `read_dir_at` leaves such names out and counts them; the delete walk reports them and keeps their folder. | `6f38c81` |
+| B, plausible | The app registered the helper from any location. | Registering needs the bundle's real path inside `/Applications`. Settings and the offer strip say "Move Compactor to the Applications folder to enable the helper". | `26c5585` |
+| Also | `Listing::push` panicked past 4 GB of names in the root process. | It returns an error. | `5367c02` |
+
+### How each was verified
+
+- 1: the signed bundle has no `COMPACTOR_CONTROL` and no test identifier (both greps 0; a `--features control` release build and a `test-trust` debug helper each match 1). The reviewer's attack, run against `dist/Compactor.app/Contents/MacOS/compactor` with `COMPACTOR_CONTROL=1`, a `TMPDIR` of the attacker's choosing and a temp `COMPACTOR_PREFS_DIR`: the app ran and opened its window, no socket appeared, nothing answered, the generated victim file survived, and the process was stopped. The same script against a `--features control` build found the socket and got `ok 4294967297:tree`.
+- 2: `admin::tests` compare `is_admin` with `id -Gn` for the current user and root, and refuse `nobody` and an unknown uid. Not run with a real non-admin account: the machine has none.
+- 3: `paths::tests::every_refused_path_is_refused_in_every_spelling` covers each new entry as `/private/var/...`, `/var/...`, `/System/Volumes/Data/...` and other cases, by spelling and by identity; dropping the temp folders from the list makes it fail. `ordinary_paths_pass` shows contents of "itself" entries still pass.
+- 4: `walk::tests::a_folder_swapped_for_a_link_between_listing_and_descent_is_not_followed` swaps `a/b` for a link to `outside` through a hook that runs right before each child is opened, no timing: the walk refuses with `ELOOP`, `outside/precious` and the moved folder survive. A folder replaced by another folder is refused with `EAGAIN`. `fs_ops` and `basket_apply` tests run the app's delete through the walk.
+- 5: `trust.sh` below, plus `trust::tests` for the requirement text, its compilation, the version comparison and that this release passes its own floor. The new requirement strings were checked with `codesign --verify -R` against the signed bundle and helper.
+- 6, 7, A, also: unit tests (`mount_points_are_listed_from_concurrent_threads`, `a_tree_deeper_than_the_default_descriptor_limit_goes`, `only_plain_names_pass`, `a_listing_past_its_offsets_fails_instead_of_panicking`; the last covers the 64 KB name, not 4 GB of names).
+- B: `only_a_bundle_in_the_applications_folder_may_register`. The settings line and strip text were not looked at on screen.
+
+### Trust test after the fixes
+
+```
+ok    linker-signed client: error unavailable
+ok    ad hoc client with the app's identifier: error unavailable
+ok    Developer ID client with another identifier: error unavailable
+ok    client without the hardened runtime: error unavailable
+ok    client with get-task-allow: error unavailable
+ok    client older than the version floor: error unavailable
+ok    the helper logged the refusals: yes
+ok      for the hardened runtime: yes
+ok      for the entitlement: yes
+ok      for the version: yes
+ok    signed client reads: entries 2
+ok    signed client deletes a file: deleted
+ok    signed client deletes a folder: deleted
+ok    the tree is empty: 0
+ok    a relative path: failed 22 Not an absolute path
+ok    a refused path: failed 1 Refused: a protected system location
+ok    helper running after a request: running
+ok    idle helper not running: not running
+ok    started again on demand: entries 0
+ok    another build of the helper: error unavailable
+ok      the kernel stopped it: OS_REASON_CODESIGNING
+ok      the same build without the cdhash: entries 0
+ok    helper breaking the spawn constraint: error unavailable
+ok      the kernel stopped it: OS_REASON_CODESIGNING
+ok    ad hoc helper refused by the client: error untrusted
+ok    signed files left behind: 0
+ok    launchd job left behind: 0
+trust: all checks passed
+```
+
+The probes carry an Info.plist linked into `__TEXT,__info_plist`, which the signing information reads as a bundle's. "Another build" is the helper signed with one more flag (`runtime,kill`): same team and identifier, another cdhash.
+
+### Bundle after the fixes
+
+`scripts/bundle.sh --sign`: 22 MB. `compactor` 21,700,240 bytes, `compactor-helper` 508,800 bytes.
+
+```
+$ codesign --verify --deep --strict --verbose=2 dist/Compactor.app
+dist/Compactor.app: valid on disk
+dist/Compactor.app: satisfies its Designated Requirement
+$ spctl -a -vv dist/Compactor.app
+dist/Compactor.app: accepted
+source=Developer ID
+$ plutil -p .../LaunchDaemons/com.coderscantina.compactor.helper.plist   (SpawnConstraint)
+"cdhash" => { "$in" => [ 0 => {length = 20, bytes = 0x7ff8873c460f659b1f30f64056f88ecdff428323} ] }
+"signing-identifier" => "com.coderscantina.compactor.helper"
+"team-identifier" => "3XA3ND2F7P"
+$ codesign -dvvv .../compactor-helper
+CDHash=7ff8873c460f659b1f30f64056f88ecdff428323
+```
+
+### What remains
+
+- Any administrator, or a process running as one, still deletes as root without a password once the helper is approved. [0010](../decisions/0010-authorization-prompt-for-helper-deletes.md) proposes one system password prompt per Apply; it waits for Mike.
+- The cdhash constraint and the admin check are shown in the per-user launchd domain and by unit tests. In the system domain, as root, they wait for Mike's password like the rest of the root criteria.
+- The `$in` form with two architectures is shown with a made-up second cdhash; a universal bundle was not built.
+- The scanner's own walk still takes listed names as they come. Only `read_dir_at`, the helper's read and the delete walk reject non-plain names.
 
 ## Steps for Mike
 
