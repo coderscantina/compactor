@@ -13,12 +13,12 @@ A native macOS app that shows where disk space goes and removes what you mark. S
 
 [Why Compactor](#why-compactor) · [Keyboard](#keyboard) · [Install](#install) · [Roadmap](docs/milestones/README.md) · [Contributing](CONTRIBUTING.md)
 
-<!-- Screenshot goes here once the scan window exists: docs/assets/scan-window.png at 1100x700, dark theme. -->
+<img src="docs/assets/scan-window.png" alt="Compactor scan window: size-sorted columns with bars, the basket on the right" width="820">
 
 </div>
 
 > [!NOTE]
-> Compactor is in development. The repo holds the plan, the contracts and the design, and no code yet. Nothing below is built, and nothing is measured.
+> Compactor is in development and there is no release yet. Everything described below is built and runs from source. The root helper is built but has not been through its test as root, and the first release still waits for the release gate.
 
 Your disk is full, and you want to know why in the next ten seconds. Compactor scans a drive or a folder, lists the biggest things first, and lets you walk down into them without lifting your hands from the keyboard. Mark what you don't need, check the preview, apply.
 
@@ -108,13 +108,23 @@ The app checks for the latest release at most once a day and shows a quiet notic
 
 ## Build from source
 
-The Cargo workspace lands with [milestone 01](docs/milestones/01-contracts-fixtures-and-workspace.md), so there is nothing to build yet. This section gets the real commands when that milestone is done.
+You need macOS 14 or newer, Xcode's command line tools and rustup. The toolchain is pinned in `rust-toolchain.toml`.
+
+```sh
+git clone https://github.com/coderscantina/compactor.git
+cd compactor
+cargo run --release -p compactor-app            # opens the picker
+cargo run --release -p compactor-app -- ~/Development   # scans a folder right away
+scripts/bundle.sh                               # builds dist/Compactor.app, signed ad hoc
+```
+
+`scripts/bundle.sh --sign` signs with a Developer ID from your keychain. The checks are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 
 ## Status and roadmap
 
 The plan is nine milestones: contracts and workspace, the scanner, the scan window, the basket, reclaimable rules, the picker and preferences, find and the palette, the root helper, and a release gate. The [milestone index](docs/milestones/README.md) shows the order and the current status of each.
 
-The performance targets are set and not yet measured. Milestone 02 builds the scanner and its benchmark, and the numbers go into the evidence reports.
+First measurements on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, and the first rows are on screen within a few milliseconds. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
 
 Out of scope for the first release: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
 

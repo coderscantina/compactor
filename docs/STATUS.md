@@ -5,25 +5,27 @@ Updated 2026-11-25. Read by agents at the start of a thread; rewrite it before h
 ## Branches
 
 - `main`: the kickoff doc set and the community files, pushed to `origin` (github.com/coderscantina/compactor).
-- `milestone/v1`: the integration branch for milestones 01 to 09. Holds milestone 01 (workspace, pins, fixtures, the `compactor-scan` interface with a simple walker) and the contract fixes it led to. Checks passed on the task branch. Not pushed. Merging into `main` needs Mike's go.
-- `t3/scaffold-compactor-workspace`: milestone 01's task branch, merged into `milestone/v1`. Remove it with its worktree at closeout.
-- Wave 2 task branches, each in a worktree under `~/.t3/worktrees/sweeper/`, started from `milestone/v1` at `7c81bc8`: the scanner (02), the scan window (03), the rule engine (05, scanner half), the bundle and signing script (09, part).
+- `milestone/v1`: the integration branch. Holds milestones 01 to 08 and the bundle part of 09, all merged and checked together: format, lint and 122 tests pass. Not pushed, so CI has never run. Merging into `main` and pushing need Mike's go.
+- No task branches and no worktrees are left.
 
 ## Uncommitted work
 
-None in the main checkout.
+None. `dist/` (ignored) holds the signed `Compactor.app` built from this branch, and `Compactor-previous.app`, the build without the helper that Mike may still have open.
 
 ## Running
 
-Four delegated agents (wave 2). All builds share `CARGO_TARGET_DIR=$HOME/.cache/compactor-target`. Fixtures are in `$HOME/.cache/compactor-fixtures`.
+- A security review of the root helper runs as a delegated agent (read-only). Its findings decide whether milestone 08 can close.
+- Mike may have `dist/Compactor-previous.app` open (started by the orchestrator, PID 14602 at the time).
 
 ## Waiting on Mike
 
-- gpui-component adds 12.4 MB to the release binary (22.7 MB with it, 10.3 MB without). Decision 0009 says this number goes back to him. Recommendation: keep it for the first release and revisit once the app's widget use is known.
-- Target figures in the [milestone index](milestones/README.md#open-decisions), after milestone 02 reports.
+- Rate the real app: the mockup round of milestone 03 was skipped for a running bundle.
+- Merge `milestone/v1` into `main` and push, yes or no.
+- The helper's root criteria: registering it asks for his admin password. Steps are at the end of [the helper evidence](evidence/m08-root-helper.md). Wait for the security review first.
+- Product decisions in the [milestone index](milestones/README.md#open-decisions): the gpui-component binary cost (the stripped binary is 22 MB), the target figures, the Esc order, the Trash finding, `/cores` in the helper's refused list.
 
 ## Next
 
-1. Merge wave 2 into `milestone/v1` in this order: rule engine, scanner, scan window, bundle. Run the full checks after each.
-2. Wave 3 in parallel: [basket](milestones/04-basket.md), [reclaimable tag and lens](milestones/05-reclaimable-rules.md) with rule matching wired into the scanner, [picker, preferences and appearance](milestones/06-picker-preferences-and-appearance.md), [find, palette and actions](milestones/07-find-palette-and-actions.md).
-3. Wave 4: [root helper](milestones/08-root-helper.md), then the signed bundle and a keyboard walk for the [release gate](milestones/09-release-gate.md). The mockup round of milestone 03 was skipped at Mike's request for a running bundle: he rates the real app.
+1. Act on the helper security review: fix findings on `milestone/v1`, or bring design-level ones to Mike.
+2. [Release gate](milestones/09-release-gate.md): notarization, the DMG check on another Mac, the Homebrew cask, the update notice, the idle-machine benchmark, `release.sh`. The competitor comparison stays off until Mike allows running the other apps.
+3. Known gaps in the [milestone index](milestones/README.md#known-gaps): go to path with `/tmp` and `/var` spellings, the footer during basket dialogs, a real drag and drop on the picker, a physical keyboard and mouse pass.

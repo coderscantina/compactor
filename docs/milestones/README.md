@@ -24,7 +24,12 @@ Once 03 lands, 04, 05, 06 and 07 run in parallel. They all touch the scan window
 
 Waiting for Mike. One line each with a recommendation and a link to its record. Remove the line once the record says Adopted.
 
-- **Target figures**: first rows within 100 ms, at most 100 MB per million entries, a binary size budget. Mike confirms them once milestone 02 has measured. [0008](../decisions/0008-performance-bar-against-gui-apps.md)
+- **Target figures**: milestone 02 measured first rows in 0.2 to 22 ms and 52 to 71 MB per million entries, warm and under load. Recommended: adopt 100 ms and 100 MB per million entries, and a 25 MB budget for the stripped app binary (22 MB today). [0008](../decisions/0008-performance-bar-against-gui-apps.md)
+- **Component library cost**: gpui-component adds about 12 MB unstripped and its text field another 6 MB. Recommended: keep it for the first release, the stripped app binary is 22 MB. [0009](../decisions/0009-gpui-component-for-standard-widgets.md)
+- **Esc order**: Esc closes an overlay, then the lens, then the filter, because the lens hides the filtered columns. The adopted key map says filter before lens. Recommended: keep the built order. [Design](../design.md#key-map)
+- **Emptying the Trash**: the result view deletes only what this Apply trashed, with no permission prompt. Emptying the whole Trash needs an Automation prompt or Full Disk Access. Recommended: keep the narrow version. [0004](../decisions/0004-staging-basket-with-preview-and-apply.md)
+- **`/cores` in the helper's refused list**: the whole folder is refused. Allowing its contents would let users remove root-owned core dumps. Recommended: wait for the helper's security review. [Helper protocol](../contracts/helper-protocol.md)
+- **Competitor comparison**: stopped at Mike's request after OmniDiskSweeper was timed (about 4 times slower on the capacity tree). GrandPerspective and DaisyDisk are installed and were not run. Decision 0008's bar stays unproven for those two until he allows it. [0008](../decisions/0008-performance-bar-against-gui-apps.md)
 
 ## Known gaps
 
