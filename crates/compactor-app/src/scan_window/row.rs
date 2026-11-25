@@ -1,4 +1,5 @@
-//! One row of a column: mark gutter, name, quiet notes, size and the share bar.
+//! One row of a column, one line high: mark gutter, folder or state icon, name, quiet notes, the
+//! size in a fixed cell, and the share of the parent as a rule along the row's bottom edge.
 //!
 //! Later milestones mark rows through [`Decoration`], filled by the decorators registered with
 //! `ScanWindow::add_decorator`, instead of editing this element.
@@ -7,18 +8,18 @@ use std::rc::Rc;
 
 use compactor_scan::{Entry, State};
 use gpui::{
-    App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString, Stateful, Styled,
-    div, prelude::FluentBuilder, px, relative,
+    App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
+    Styled, div, prelude::FluentBuilder, px, relative,
 };
 
 use crate::format;
-use crate::theme::{self, Palette, ROW_HEIGHT};
+use crate::theme::{self, Palette, ROW_HEIGHT, SIZE_CELL_WIDTH};
 use crate::ui;
 
 /// How later milestones mark a row: in the basket, tagged by a rule.
 #[derive(Clone, Default, Debug)]
 pub struct Decoration {
-    /// Marked for the basket. The only accent on a row besides its bar.
+    /// Marked for the basket. The only accent on a row besides its share rule.
     pub marked: bool,
     /// Inside a marked folder, so it can't be marked itself.
     pub covered: bool,
@@ -57,9 +58,22 @@ pub struct RowData {
     pub decoration: Decoration,
 }
 
-/// Rows under this share of their parent show no bar.
+/// Rows under this share of their parent show no rule.
 const MIN_SHARE: f32 = 0.01;
+/// The row's inset in its column, on each side.
+const INSET: Pixels = px(4.);
+/// Padding inside the row's rounded box, on each side.
+const PADDING: Pixels = px(4.);
+const GUTTER: Pixels = px(8.);
+const GAP: Pixels = px(6.);
 
+/// Everything in a row besides the name, with the column's hairline: what a column needs around
+/// its longest name to show it whole. Two insets, two paddings, the gutter, three gaps, the icon,
+/// the size cell and the hairline; keep it in step with the constants above.
+pub const CHROME: Pixels = px(2. * 4. + 2. * 4. + 8. + 3. * 6. + 14. + 76. + 1.);
+
+/// One line: mark gutter, a folder or state icon, the name and its quiet notes, then the size in
+/// a fixed cell. The share of the parent is a 2 px rule along the bottom edge.
 pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Stateful<Div> {
     let muted: Hsla = palette.muted.into();
     let faint: Hsla = palette.faint.into();
@@ -70,14 +84,16 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
     } else {
         palette.text.into()
     };
-    let note = if row.busy {
-        Some(ui::note(Some("refresh"), "Rescanning", muted))
+    // The leading slot tells a folder from a file, and carries the state's icon when there is one.
+    let (icon, note): (Option<(&str, Hsla)>, Option<&str>) = if row.busy {
+        (Some(("refresh", muted)), Some("Rescanning"))
     } else {
         match row.state {
-            State::Blocked => Some(ui::note(Some("lock"), "No access", muted)),
-            State::Linked => Some(ui::note(Some("link"), "Linked", muted)),
-            State::OtherVolume => Some(ui::note(Some("volume"), "Other volume", muted)),
-            State::Ok => None,
+            State::Blocked => (Some(("lock", muted)), Some("No access")),
+            State::Linked => (Some(("link", muted)), Some("Linked")),
+            State::OtherVolume => (Some(("volume", muted)), Some("Other volume")),
+            State::Ok if row.opens => (Some(("folder", faint)), None),
+            State::Ok => (None, None),
         }
     };
     let sized = matches!(row.state, State::Ok | State::Linked);
@@ -92,10 +108,10 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
     } else {
         ui::figure("–").text_color(faint)
     };
-    let bar: Hsla = if row.synthetic {
-        palette.faint.into()
+    let bar = if row.synthetic {
+        palette.faint
     } else {
-        palette.accent.bar.into()
+        palette.accent.bar
     };
     let background = match (row.selected, row.focused) {
         (true, true) => Some(palette.selection),
@@ -103,55 +119,65 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
         _ => None,
     };
 
-    div().id(id).h(ROW_HEIGHT).px(px(4.)).child(
+    div().id(id).h(ROW_HEIGHT).px(INSET).child(
         div()
             .size_full()
+            .relative()
             .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(3.))
-            .pl(px(4.))
-            .pr(px(8.))
+            .items_center()
+            .gap(GAP)
+            .px(PADDING)
             .rounded(theme::RADIUS)
             .when_some(background, |row, color| row.bg(color))
             .when(background.is_none(), |row| {
                 row.hover(|style| style.bg(palette.hover))
             })
+            .child(mark(&row.decoration, palette))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(mark(&row.decoration, palette))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(64.))
-                            .truncate()
-                            .text_color(name_color)
-                            .child(row.name),
-                    )
-                    .children(note)
-                    .children(
-                        row.decoration
-                            .tags
-                            .into_iter()
-                            .map(|tag| ui::note(tag.icon, tag.label, muted)),
-                    )
-                    .child(size)
-                    .child(div().w(theme::ICON_SM).flex_none().when(row.opens, |slot| {
-                        slot.child(ui::icon("chevron-right", theme::ICON_SM, faint))
-                    })),
+                    .w(theme::ICON_SM)
+                    .flex_none()
+                    .children(icon.map(|(name, color)| ui::icon(name, theme::ICON_SM, color))),
             )
             .child(
-                div().h(px(3.)).ml(px(14.)).mr(px(20.)).child(
-                    div()
-                        .h_full()
-                        .rounded(px(1.5))
-                        .when(row.share >= MIN_SHARE, |fill| {
-                            fill.w(relative(row.share.min(1.0))).bg(bar)
-                        }),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(24.))
+                    .truncate()
+                    .text_color(name_color)
+                    .child(row.name),
+            )
+            .children(note.map(|text| ui::note(None, text, muted)))
+            .children(
+                row.decoration
+                    .tags
+                    .into_iter()
+                    .map(|tag| ui::note(tag.icon, tag.label, muted)),
+            )
+            .child(
+                div()
+                    .w(SIZE_CELL_WIDTH)
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(size),
+            )
+            // The share: a rule along the row's bottom edge, from the icon to the size's end.
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(PADDING + GUTTER + GAP)
+                    .right(PADDING)
+                    .h(px(2.))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(1.))
+                            .when(row.share >= MIN_SHARE, |fill| {
+                                fill.w(relative(row.share.min(1.0))).bg(bar)
+                            }),
+                    ),
             ),
     )
 }
@@ -160,7 +186,7 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
 /// marked folder, empty space otherwise.
 fn mark(decoration: &Decoration, palette: &Palette) -> Div {
     div()
-        .w(px(8.))
+        .w(GUTTER)
         .flex_none()
         .flex()
         .justify_center()
@@ -176,4 +202,24 @@ fn mark(decoration: &Decoration, palette: &Palette) -> Div {
                     .border_color(palette.accent.fill),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chrome_matches_the_row_layout() {
+        let hairline = px(1.);
+        assert_eq!(
+            CHROME,
+            INSET * 2.
+                + PADDING * 2.
+                + GUTTER
+                + GAP * 3.
+                + theme::ICON_SM
+                + SIZE_CELL_WIDTH
+                + hairline
+        );
+    }
 }

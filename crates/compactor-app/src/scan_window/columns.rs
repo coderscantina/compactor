@@ -1,31 +1,60 @@
 //! The columns strip: one virtualised list per open folder, side by side, scrolling sideways so
 //! the newest column stays in view.
+//!
+//! Each column position keeps its own width (see `widths`). A handle over each column's right
+//! hairline resizes it: drag it, or double-click it to fit the longest name. The handles lie over
+//! the whole columns area, so they win over the rows on both sides and over the basket's edge.
 
 use std::ops::Range;
 
 use compactor_scan::Tree;
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, InteractiveElement, IntoElement,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, font, prelude::FluentBuilder,
+    px, uniform_list,
 };
 
 use super::ScanWindow;
 use super::filter::BAR_HEIGHT;
 use super::navigation::{self, Column, Row};
 use super::row::{self, Decoration, RowData};
-use crate::theme::{self, COLUMN_WIDTH, Palette, ROW_HEIGHT};
+use super::widths;
+use crate::actions::{NarrowColumn, ResetColumnWidths, WidenColumn};
+use crate::theme::{self, BASKET_WIDTH, COLUMN_STEP, Palette, ROW_HEIGHT, TEXT_BASE};
+
+/// The handle's hit area, centred on the hairline.
+const HANDLE_WIDTH: Pixels = px(8.);
+/// Fitting measures this many of the longest names by character count, so a column of a
+/// hundred thousand entries fits as fast as a short one.
+const FIT_CANDIDATES: usize = 64;
+
+/// A divider being dragged.
+pub(super) struct ColumnDrag {
+    position: usize,
+    start_x: Pixels,
+    start_width: Pixels,
+    /// The strip's content width when the drag started. While it lasts the strip keeps at least
+    /// this width, so narrowing a column never scrolls the columns under the pointer.
+    start_total: Pixels,
+}
 
 pub(super) fn render(
     this: &ScanWindow,
     entity: Entity<ScanWindow>,
     palette: &Palette,
 ) -> Stateful<gpui::Div> {
+    let count = this.navigator.columns().len();
+    let slack = this.drag.as_ref().map_or(px(0.), |drag| {
+        (drag.start_total - this.widths.left(count)).max(px(0.))
+    });
     div()
         .id("columns")
         .flex_1()
         .min_w_0()
         .h_full()
         .flex()
+        .pr(slack)
         .overflow_x_scroll()
         .track_scroll(&this.columns_scroll)
         .children(
@@ -37,7 +66,7 @@ pub(super) fn render(
                     let entity = entity.clone();
                     let list = this.lists[index].1.clone();
                     div()
-                        .w(COLUMN_WIDTH)
+                        .w(this.widths.get(index))
                         .flex_none()
                         .h_full()
                         .border_r_1()
@@ -56,6 +85,238 @@ pub(super) fn render(
                         )
                 }),
         )
+}
+
+/// The resize handles, one per column, placed over the columns area at each column's right
+/// hairline as the strip is scrolled. Handles scrolled out of the strip are left out.
+pub(super) fn handles(
+    this: &ScanWindow,
+    window: &Window,
+    entity: &Entity<ScanWindow>,
+    palette: &Palette,
+) -> Vec<AnyElement> {
+    let scrolled = this.columns_scroll.offset().x;
+    let strip = window.viewport_size().width - BASKET_WIDTH;
+    let dragging = this.drag.as_ref().map(|drag| drag.position);
+    (0..this.navigator.columns().len())
+        .filter_map(|position| {
+            // The hairline is the column's last pixel.
+            let edge = this.widths.left(position + 1) + scrolled;
+            if edge < px(1.) || edge > strip + px(1.) {
+                return None;
+            }
+            let entity = entity.clone();
+            let active = dragging == Some(position);
+            let line = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(HANDLE_WIDTH / 2. - px(1.))
+                .w(px(2.))
+                .when(active, |line| line.bg(palette.muted))
+                .when(!active, |line| {
+                    line.group_hover("column-handle", |style| style.bg(palette.muted))
+                });
+            Some(
+                div()
+                    .id(("column-handle", position))
+                    .group("column-handle")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(edge - HANDLE_WIDTH / 2.)
+                    .w(HANDLE_WIDTH)
+                    .cursor(CursorStyle::ResizeColumn)
+                    .block_mouse_except_scroll()
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        cx.stop_propagation();
+                        let (x, clicks) = (event.position.x, event.click_count);
+                        entity.update(cx, |this, cx| {
+                            if clicks >= 2 {
+                                this.fit_column(position, window, cx);
+                            } else {
+                                this.start_drag(position, x, cx);
+                            }
+                        });
+                    })
+                    .child(line)
+                    .into_any_element(),
+            )
+        })
+        .collect()
+}
+
+/// While a divider is dragged: a layer over the window that keeps the resize cursor and the
+/// rows' hover off, and follows the pointer, also outside the window, until the button comes up.
+pub(super) fn drag_layer(this: &ScanWindow, cx: &mut Context<ScanWindow>) -> Option<AnyElement> {
+    this.drag.as_ref()?;
+    let entity = cx.entity();
+    Some(
+        div()
+            .id("column-drag")
+            .absolute()
+            .inset_0()
+            .cursor(CursorStyle::ResizeColumn)
+            .occlude()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let moved = entity.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                moved.update(cx, |this, cx| {
+                                    if event.pressed_button == Some(MouseButton::Left) {
+                                        this.drag_to(event.position.x, cx);
+                                    } else {
+                                        // The button came up where the window didn't see it.
+                                        this.end_drag(cx);
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                entity.update(cx, |this, cx| this.end_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element(),
+    )
+}
+
+impl ScanWindow {
+    /// The width of the column at `position`.
+    pub(super) fn column_width(&self, position: usize) -> Pixels {
+        self.widths.get(position)
+    }
+
+    /// Where the column at `position` starts in the strip, before scrolling.
+    pub(super) fn column_left(&self, position: usize) -> Pixels {
+        self.widths.left(position)
+    }
+
+    /// The column widths of the open columns, for the control channel.
+    pub(super) fn describe_widths(&self) -> String {
+        (0..self.navigator.columns().len())
+            .map(|position| f32::from(self.widths.get(position)).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn start_drag(&mut self, position: usize, x: Pixels, cx: &mut Context<Self>) {
+        self.drag = Some(ColumnDrag {
+            position,
+            start_x: x,
+            start_width: self.widths.get(position),
+            start_total: self.widths.left(self.navigator.columns().len()),
+        });
+        cx.notify();
+    }
+
+    fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let (position, width) = (drag.position, drag.start_width + (x - drag.start_x));
+        if self.widths.get(position) != widths::clamp(width) {
+            self.widths.set(position, width);
+            cx.notify();
+        }
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if self.widths.get(drag.position) != drag.start_width {
+            self.width_set(drag.position, cx);
+        }
+        cx.notify();
+    }
+
+    /// After the user set a column's width: saves it as the default for that position in new
+    /// windows, and lets the strip bring the newest column back into view.
+    fn width_set(&mut self, position: usize, cx: &mut Context<Self>) {
+        let width = self.widths.get(position);
+        crate::prefs::update(cx, |prefs| {
+            widths::save(&mut prefs.column_widths, position, width);
+        });
+        self.strip = None;
+        cx.notify();
+    }
+
+    /// Fits a column to its longest name and the size cell, within the limits.
+    fn fit_column(&mut self, position: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(column) = self.navigator.columns().get(position) else {
+            return;
+        };
+        let mut names: Vec<String> = {
+            let tree = self.scan.read();
+            (0..column.len())
+                .filter_map(|index| match column.row(index)? {
+                    Row::Entry(id) => Some(tree.entry(id)?.name().to_string_lossy().into_owned()),
+                    Row::NotAccountedFor => Some(navigation::NOT_ACCOUNTED_FOR.to_owned()),
+                })
+                .collect()
+        };
+        names.sort_unstable_by_key(|name| std::cmp::Reverse(name.chars().count()));
+        names.truncate(FIT_CANDIDATES);
+        let text = window.text_system();
+        let longest = names
+            .into_iter()
+            .map(|name| {
+                let run = TextRun {
+                    len: name.len(),
+                    font: font(theme::SANS),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                text.shape_line(SharedString::from(name), TEXT_BASE, &[run], None)
+                    .width
+            })
+            .fold(px(0.), Pixels::max);
+        self.widths.set(position, widths::fit(longest, row::CHROME));
+        self.width_set(position, cx);
+    }
+
+    fn step_column(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+        let position = self.navigator.active();
+        let width = self.widths.get(position) + delta;
+        self.widths.set(position, width);
+        self.width_set(position, cx);
+    }
+
+    pub(super) fn widen_column(&mut self, _: &WidenColumn, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_column(COLUMN_STEP, cx);
+    }
+
+    pub(super) fn narrow_column(
+        &mut self,
+        _: &NarrowColumn,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_column(-COLUMN_STEP, cx);
+    }
+
+    /// Every column back to the default width, here and for new windows.
+    pub(super) fn reset_column_widths(
+        &mut self,
+        _: &ResetColumnWidths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.widths.reset();
+        crate::prefs::update(cx, |prefs| prefs.column_widths.clear());
+        self.strip = None;
+        cx.notify();
+    }
 }
 
 /// The visible rows of one column, read from the tree for this frame.

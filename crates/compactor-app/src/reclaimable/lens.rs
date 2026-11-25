@@ -387,8 +387,9 @@ struct Row {
 }
 
 impl Row {
-    /// Mark gutter, label, name, parent path and size, with the share bar under them. In a tight
-    /// row the path gives way first, then the name.
+    /// One line as a column row: mark gutter, label, name, parent path and size, with the share
+    /// of the lens total as a rule along the bottom edge. In a tight row the path gives way
+    /// first, then the name.
     fn render(self, index: usize, palette: &Palette) -> gpui::Stateful<Div> {
         let muted: Hsla = palette.muted.into();
         let background = match (self.selected, self.focused) {
@@ -403,77 +404,74 @@ impl Row {
             .child(
                 div()
                     .size_full()
+                    .relative()
                     .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(3.))
-                    .pl(px(4.))
-                    .pr(px(8.))
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(4.))
                     .rounded(RADIUS)
                     .when_some(background, |row, color| row.bg(color))
                     .when(background.is_none(), |row| {
                         row.hover(|style| style.bg(palette.hover))
                     })
+                    .child(div().w(px(8.)).flex_none().flex().justify_center().when(
+                        self.marked,
+                        |gutter| {
+                            gutter.child(div().size(px(6.)).rounded_full().bg(palette.accent.fill))
+                        },
+                    ))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().w(px(8.)).flex_none().flex().justify_center().when(
-                                self.marked,
-                                |gutter| {
-                                    gutter.child(
-                                        div().size(px(6.)).rounded_full().bg(palette.accent.fill),
-                                    )
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .w(LABEL_WIDTH)
-                                    .flex_none()
-                                    .truncate()
-                                    .text_size(TEXT_SM)
-                                    .text_color(muted)
-                                    .child(self.label),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(64.))
-                                    .truncate()
-                                    .text_color(if self.selected && self.focused {
-                                        palette.strong
-                                    } else {
-                                        palette.text
-                                    })
-                                    .child(self.name),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex_shrink(4.)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis_start()
-                                    .text_size(TEXT_SM)
-                                    .text_color(muted)
-                                    .child(self.parent),
-                            )
-                            .child(
-                                ui::figure(format::size(self.size))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.strong),
-                            ),
+                            .w(LABEL_WIDTH)
+                            .flex_none()
+                            .truncate()
+                            .text_size(TEXT_SM)
+                            .text_color(muted)
+                            .child(self.label),
                     )
                     .child(
-                        div().h(px(3.)).ml(px(16.)).child(
-                            div()
-                                .h_full()
-                                .rounded(px(1.5))
-                                .when(self.share >= 0.01, |fill| {
-                                    fill.w(relative(self.share.min(1.))).bg(palette.accent.bar)
-                                }),
-                        ),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if self.selected && self.focused {
+                                palette.strong
+                            } else {
+                                palette.text
+                            })
+                            .child(self.name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex_shrink(4.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .text_size(TEXT_SM)
+                            .text_color(muted)
+                            .child(self.parent),
+                    )
+                    .child(
+                        ui::figure(format::size(self.size))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.strong),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(20.))
+                            .right(px(4.))
+                            .h(px(2.))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(px(1.))
+                                    .when(self.share >= 0.01, |fill| {
+                                        fill.w(relative(self.share.min(1.))).bg(palette.accent.bar)
+                                    }),
+                            ),
                     ),
             )
     }

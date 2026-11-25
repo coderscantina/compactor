@@ -1,10 +1,13 @@
 //! Every action of the app and the one key map from `docs/design.md`.
 //!
-//! [`KEY_MAP`] binds the keys, the footer reads its hints from it and the command palette lists
-//! every row. A later milestone that implements an action replaces its no-op handler and sets the
-//! row's hint, it doesn't add a second table: `hint(keys, label, when)` shows it in the footer,
-//! `applies(when)` only tells the palette when it applies. A new row shows in the palette without
-//! further changes.
+//! [`KEY_MAP`] binds the keys, the bottom strip reads its hints from it, the keys card shows it
+//! and the command palette lists every row. A later milestone that implements an action replaces
+//! its no-op handler and sets the row's hint, it doesn't add a second table: `hint(keys, label,
+//! when)` shows it in the strip, `applies(when)` only tells the palette when it applies. A new
+//! row shows in the palette and the keys card without further changes.
+//!
+//! The strip shows only the keys that change what happens to the selection (mark, unmark, the
+//! basket's own keys), then the keys card and the palette. Moving needs no hint.
 //!
 //! Contexts: [`WINDOW`] is the scan window, [`COLUMNS`] the focused columns and [`BASKET`] the
 //! focused basket panel. Single letters bind only in the last two, never in a text field.
@@ -30,6 +33,10 @@ actions!(
         FindInScan,
         GoToPath,
         CommandPalette,
+        ShowKeys,
+        WidenColumn,
+        NarrowColumn,
+        ResetColumnWidths,
         FocusBasket,
         ApplyBasket,
         RescanSelected,
@@ -62,8 +69,8 @@ pub struct Binding {
     pub context: Option<&'static str>,
     /// The action's name in the palette and the menus.
     pub label: &'static str,
-    /// When the action applies to the selection, and its footer hint. `None` applies always and
-    /// shows no hint.
+    /// When the action applies to the selection, and its hint in the bottom strip. `None` applies
+    /// always and shows no hint.
     pub hint: Option<Hint>,
 }
 
@@ -78,17 +85,29 @@ impl Binding {
 
 pub struct Hint {
     pub when: When,
-    /// Shown in the footer while `when` holds. `None` keeps the action out of the footer.
+    /// Shown in the bottom strip while `when` holds. `None` keeps the action out of the strip.
     pub footer: Option<Footer>,
 }
 
 pub struct Footer {
-    /// Key glyphs, such as `↑↓` or `⌘I`.
+    /// Key glyphs, such as `Space` or `⌘K`.
     pub keys: &'static str,
     pub label: &'static str,
+    /// The label while the selection is marked, for a key that toggles the mark.
+    pub marked: Option<&'static str>,
 }
 
-/// When a footer hint applies.
+impl Footer {
+    /// The label for this selection.
+    pub fn label(&self, selection: Selection) -> &'static str {
+        match self.marked {
+            Some(label) if selection.marked => label,
+            _ => self.label,
+        }
+    }
+}
+
+/// When a hint in the bottom strip applies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum When {
     Always,
@@ -119,13 +138,15 @@ pub enum Focus {
     Other,
 }
 
-/// What the footer knows about the selection and the focus.
+/// What the strip and the palette know about the selection and the focus.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Selection {
     pub folder: bool,
     pub nested: bool,
     pub entry: bool,
     pub markable: bool,
+    /// The selection is in the basket, so Space unmarks it.
+    pub marked: bool,
     pub basket: bool,
     pub access_hint: bool,
     pub focus: Focus,
@@ -152,23 +173,27 @@ fn new<A: Action + Default>() -> Box<dyn Action> {
 const fn hint(keys: &'static str, label: &'static str, when: When) -> Option<Hint> {
     Some(Hint {
         when,
-        footer: Some(Footer { keys, label }),
+        footer: Some(Footer {
+            keys,
+            label,
+            marked: None,
+        }),
     })
 }
 
-/// When an action applies, for an action without a footer hint.
+/// When an action applies, for an action without a hint in the strip.
 const fn applies(when: When) -> Option<Hint> {
     Some(Hint { when, footer: None })
 }
 
-/// The key map, in the order the footer shows its hints.
+/// The key map, in the order the strip shows its hints and the keys card lists the keys.
 pub const KEY_MAP: &[Binding] = &[
     Binding {
         action: new::<MoveDown>,
         keys: &["down", "j"],
         context: Some(COLUMNS),
         label: "Move down",
-        hint: hint("↑↓", "Move", When::Always),
+        hint: None,
     },
     Binding {
         action: new::<MoveUp>,
@@ -182,84 +207,77 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["right", "l", "enter"],
         context: Some(COLUMNS),
         label: "Open folder",
-        hint: hint("→", "Open", When::Folder),
+        hint: applies(When::Folder),
     },
     Binding {
         action: new::<BackToParent>,
         keys: &["left", "h"],
         context: Some(COLUMNS),
         label: "Back to parent",
-        hint: hint("←", "Back", When::Nested),
+        hint: applies(When::Nested),
     },
     Binding {
         action: new::<ToggleMark>,
         keys: &["space"],
         context: Some(COLUMNS),
         label: "Mark for the basket",
-        hint: hint("Space", "Mark", When::Markable),
+        hint: Some(Hint {
+            when: When::Markable,
+            footer: Some(Footer {
+                keys: "Space",
+                label: "Mark",
+                marked: Some("Unmark"),
+            }),
+        }),
     },
     Binding {
-        action: new::<RescanSelected>,
-        keys: &["r"],
+        action: new::<QuickLook>,
+        keys: &["y"],
         context: Some(COLUMNS),
-        label: "Rescan selection",
-        hint: hint("R", "Rescan", When::Entry),
+        label: "Quick Look",
+        hint: applies(When::Entry),
     },
     Binding {
-        action: new::<MoveDown>,
-        keys: &["down", "j"],
-        context: Some(BASKET),
-        label: "Move down in the basket",
-        hint: hint("↑↓", "Move", When::Always),
+        action: new::<QuickLook>,
+        keys: &["cmd-y"],
+        context: Some(WINDOW),
+        label: "Quick Look",
+        hint: applies(When::Entry),
     },
     Binding {
-        action: new::<MoveUp>,
-        keys: &["up", "k"],
-        context: Some(BASKET),
-        label: "Move up in the basket",
+        action: new::<FilterColumn>,
+        keys: &["/"],
+        context: Some(COLUMNS),
+        label: "Filter the column",
         hint: None,
     },
     Binding {
-        action: new::<ToggleMark>,
-        keys: &["space", "backspace"],
-        context: Some(BASKET),
-        label: "Unmark",
-        hint: hint("Space", "Unmark", When::Always),
-    },
-    Binding {
-        action: new::<FocusBasket>,
-        keys: &["b"],
-        context: Some(BASKET),
-        label: "Focus the columns",
-        hint: hint("B", "Columns", When::Always),
-    },
-    Binding {
-        action: new::<ToggleSizeMode>,
-        keys: &["cmd-i"],
+        action: new::<FindInScan>,
+        keys: &["cmd-f"],
         context: Some(WINDOW),
-        label: "Toggle space on disk and logical size",
-        hint: hint("⌘I", "Size mode", When::Always),
+        label: "Find in the scan",
+        hint: None,
     },
     Binding {
-        action: new::<CommandPalette>,
-        keys: &["cmd-k"],
+        action: new::<GoToPath>,
+        keys: &["cmd-shift-g"],
         context: Some(WINDOW),
-        label: "Command palette",
-        hint: hint("⌘K", "Commands", When::Always),
+        label: "Go to path",
+        hint: None,
     },
     Binding {
         action: new::<FocusBasket>,
         keys: &["b"],
         context: Some(COLUMNS),
         label: "Focus the basket",
-        hint: hint("B", "Basket", When::Basket),
+        hint: applies(When::Basket),
     },
     Binding {
         action: new::<ApplyBasket>,
         keys: &["cmd-enter"],
         context: Some(WINDOW),
         label: "Review and apply the basket",
-        hint: hint("⌘↩", "Review", When::Basket),
+        hint: applies(When::Basket),
     },
     // P in the preview; from the palette it switches the basket without opening it.
     Binding {
@@ -277,45 +295,17 @@ pub const KEY_MAP: &[Binding] = &[
         hint: None,
     },
     Binding {
+        action: new::<RescanSelected>,
+        keys: &["r"],
+        context: Some(COLUMNS),
+        label: "Rescan selection",
+        hint: applies(When::Entry),
+    },
+    Binding {
         action: new::<RescanAll>,
         keys: &["cmd-shift-r"],
         context: Some(WINDOW),
         label: "Rescan the whole window",
-        hint: None,
-    },
-    Binding {
-        action: new::<QuickLook>,
-        keys: &["y"],
-        context: Some(COLUMNS),
-        label: "Quick Look",
-        hint: hint("Y", "Quick Look", When::Entry),
-    },
-    Binding {
-        action: new::<QuickLook>,
-        keys: &["cmd-y"],
-        context: Some(WINDOW),
-        label: "Quick Look",
-        hint: applies(When::Entry),
-    },
-    Binding {
-        action: new::<FilterColumn>,
-        keys: &["/"],
-        context: Some(COLUMNS),
-        label: "Filter the column",
-        hint: hint("/", "Filter", When::Always),
-    },
-    Binding {
-        action: new::<FindInScan>,
-        keys: &["cmd-f"],
-        context: Some(WINDOW),
-        label: "Find in the scan",
-        hint: hint("⌘F", "Find", When::Always),
-    },
-    Binding {
-        action: new::<GoToPath>,
-        keys: &["cmd-shift-g"],
-        context: Some(WINDOW),
-        label: "Go to path",
         hint: None,
     },
     Binding {
@@ -347,13 +337,92 @@ pub const KEY_MAP: &[Binding] = &[
         hint: None,
     },
     Binding {
+        action: new::<ToggleSizeMode>,
+        keys: &["cmd-i"],
+        context: Some(WINDOW),
+        label: "Toggle space on disk and logical size",
+        hint: None,
+    },
+    Binding {
         action: new::<ReclaimableLens>,
         keys: &["cmd-l"],
         context: Some(WINDOW),
         label: "Reclaimable lens",
-        hint: hint("⌘L", "Reclaimable", When::Always),
+        hint: None,
     },
-    // Closes the palette, find or go to path, then the lens, then the filter. See `dismiss`.
+    Binding {
+        action: new::<WidenColumn>,
+        keys: &["cmd-shift-right"],
+        context: Some(COLUMNS),
+        label: "Widen column",
+        hint: None,
+    },
+    Binding {
+        action: new::<NarrowColumn>,
+        keys: &["cmd-shift-left"],
+        context: Some(COLUMNS),
+        label: "Narrow column",
+        hint: None,
+    },
+    Binding {
+        action: new::<ResetColumnWidths>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Reset column widths",
+        hint: None,
+    },
+    Binding {
+        action: new::<MoveDown>,
+        keys: &["down", "j"],
+        context: Some(BASKET),
+        label: "Move down in the basket",
+        hint: None,
+    },
+    Binding {
+        action: new::<MoveUp>,
+        keys: &["up", "k"],
+        context: Some(BASKET),
+        label: "Move up in the basket",
+        hint: None,
+    },
+    Binding {
+        action: new::<ToggleMark>,
+        keys: &["space", "backspace"],
+        context: Some(BASKET),
+        label: "Unmark",
+        hint: hint("Space", "Unmark", When::Always),
+    },
+    Binding {
+        action: new::<FocusBasket>,
+        keys: &["b"],
+        context: Some(BASKET),
+        label: "Focus the columns",
+        hint: hint("B", "Columns", When::Always),
+    },
+    // Bound where a single letter acts, so `?` still types in a text field.
+    Binding {
+        action: new::<ShowKeys>,
+        keys: &["?"],
+        context: Some(COLUMNS),
+        label: "Keys",
+        hint: hint("?", "Keys", When::Always),
+    },
+    Binding {
+        action: new::<ShowKeys>,
+        keys: &["?"],
+        context: Some(BASKET),
+        label: "Keys",
+        hint: hint("?", "Keys", When::Always),
+    },
+    Binding {
+        action: new::<CommandPalette>,
+        keys: &["cmd-k"],
+        context: Some(WINDOW),
+        label: "Command palette",
+        hint: hint("⌘K", "Commands", When::Always),
+    },
+    // Closes the keys card, the palette, find or go to path, then the lens, then the filter. See
+    // `dismiss`.
     Binding {
         action: new::<Dismiss>,
         keys: &["escape"],
@@ -455,8 +524,9 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// The footer hints that apply to the selection and the focus, in key map order.
-pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Footer> {
+/// The strip's hints that apply to the selection and the focus, in key map order, as key glyphs
+/// and label.
+pub fn hints(selection: Selection) -> impl Iterator<Item = (&'static str, &'static str)> {
     KEY_MAP
         .iter()
         .filter(move |binding| match binding.context {
@@ -467,6 +537,7 @@ pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Footer> {
         .filter_map(|binding| binding.hint.as_ref())
         .filter(move |hint| hint.when.holds(selection))
         .filter_map(|hint| hint.footer.as_ref())
+        .map(move |footer| (footer.keys, footer.label(selection)))
 }
 
 #[cfg(test)]
@@ -493,23 +564,14 @@ mod tests {
     }
 
     #[test]
-    fn footer_hints_follow_the_selection() {
-        let labels = |selection| hints(selection).map(|hint| hint.label).collect::<Vec<_>>();
+    fn strip_hints_act_on_the_selection_only() {
+        let labels = |selection| hints(selection).map(|(_, label)| label).collect::<Vec<_>>();
         let columns = Selection {
             focus: Focus::Columns,
             ..Selection::default()
         };
-        assert_eq!(
-            labels(columns),
-            [
-                "Move",
-                "Size mode",
-                "Commands",
-                "Filter",
-                "Find",
-                "Reclaimable"
-            ]
-        );
+        assert_eq!(labels(columns), ["Keys", "Commands"]);
+        // No navigation keys, whatever the selection.
         let nested_folder = Selection {
             folder: true,
             nested: true,
@@ -518,22 +580,13 @@ mod tests {
             focus: Focus::Columns,
             ..Selection::default()
         };
-        assert_eq!(
-            labels(nested_folder),
-            [
-                "Move",
-                "Open",
-                "Back",
-                "Mark",
-                "Rescan",
-                "Size mode",
-                "Commands",
-                "Quick Look",
-                "Filter",
-                "Find",
-                "Reclaimable"
-            ]
-        );
+        assert_eq!(labels(nested_folder), ["Mark", "Keys", "Commands"]);
+        let marked = Selection {
+            marked: true,
+            basket: true,
+            ..nested_folder
+        };
+        assert_eq!(labels(marked), ["Unmark", "Keys", "Commands"]);
         // A row inside a marked folder: Space does nothing there.
         let covered = Selection {
             entry: true,
@@ -541,46 +594,17 @@ mod tests {
             focus: Focus::Columns,
             ..Selection::default()
         };
-        assert_eq!(
-            labels(covered),
-            [
-                "Move",
-                "Rescan",
-                "Size mode",
-                "Commands",
-                "Basket",
-                "Review",
-                "Quick Look",
-                "Filter",
-                "Find",
-                "Reclaimable"
-            ]
-        );
+        assert_eq!(labels(covered), ["Keys", "Commands"]);
         let basket = Selection {
             focus: Focus::Basket,
             ..covered
         };
-        assert_eq!(
-            labels(basket),
-            [
-                "Move",
-                "Unmark",
-                "Columns",
-                "Size mode",
-                "Commands",
-                "Review",
-                "Find",
-                "Reclaimable"
-            ]
-        );
+        assert_eq!(labels(basket), ["Unmark", "Columns", "Keys", "Commands"]);
         // A text field has the keyboard: no single-letter keys.
         let field = Selection {
             focus: Focus::Other,
             ..nested_folder
         };
-        assert_eq!(
-            labels(field),
-            ["Size mode", "Commands", "Find", "Reclaimable"]
-        );
+        assert_eq!(labels(field), ["Commands"]);
     }
 }

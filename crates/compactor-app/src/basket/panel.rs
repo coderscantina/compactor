@@ -1,6 +1,7 @@
-//! The basket panel in the fixed slot right of the columns: the marked items by size with their
-//! folder and destination, the total and the Review button. B moves focus in and out. Empty, it
-//! says how to mark and shows what the scan's reclaimable folders would free.
+//! The basket panel in the fixed slot right of the columns: the marked items by size, one row
+//! each with name, folder and size, "Delete" on the items that go for good, the total from two
+//! items up and the Review button. B moves focus in and out. Empty, it says how to mark and,
+//! when the scan found any, what the reclaimable folders would free, which opens the lens.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -9,17 +10,19 @@ use std::path::PathBuf;
 use compactor_scan::{Entry, EntryId, SizeMode, Sizes, Tree};
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder, px, uniform_list,
+    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    uniform_list,
 };
+use gpui_component::tooltip::Tooltip;
 
 use super::model::{Basket, Destination, MarkOrigin, Marked};
 use super::parts::{self, Tone};
 use super::preview::Preview;
-use crate::actions::{BASKET, FocusBasket, MoveDown, MoveUp, ToggleMark};
+use crate::actions::{BASKET, FocusBasket, MoveDown, MoveUp, ReclaimableLens, ToggleMark};
 use crate::format;
 use crate::scan_window::{Decoration, ScanWindow};
-use crate::theme::{self, BASKET_ROW_HEIGHT, Palette, TEXT_SM};
+use crate::theme::{self, Palette, ROW_HEIGHT, TEXT_SM};
 use crate::ui;
 
 pub struct BasketPanel {
@@ -313,65 +316,62 @@ impl BasketPanel {
             .filter_map(|index| {
                 let item = self.basket.items().get(index)?;
                 let (name, folder) = parts::name_and_folder(&item.path, &self.root);
-                let destination = match self.basket.destination(item) {
-                    Destination::Trash => "Trash",
-                    Destination::Permanent => "Delete",
-                };
+                // The Trash is the usual way out; only a permanent delete is worth a word.
+                let permanent = self.basket.destination(item) == Destination::Permanent;
                 let background = (focused && selected == Some(index)).then_some(palette.selection);
+                let path: SharedString = item.path.display().to_string().into();
                 Some(
                     div()
                         .id(("basket-item", index))
-                        .h(BASKET_ROW_HEIGHT)
+                        .h(ROW_HEIGHT)
                         .px(px(4.))
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                         .child(
                             div()
                                 .size_full()
                                 .flex()
-                                .flex_col()
-                                .justify_center()
-                                .gap(px(2.))
+                                .items_center()
+                                .gap(px(6.))
                                 .px(px(8.))
                                 .rounded(theme::RADIUS)
                                 .when_some(background, |row, color| row.bg(color))
                                 .child(
+                                    // The folder only gets what the name leaves.
                                     div()
-                                        .flex()
-                                        .items_baseline()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(if background.is_some() {
-                                                    palette.strong
-                                                } else {
-                                                    palette.text
-                                                })
-                                                .child(name),
-                                        )
-                                        .child(
-                                            ui::figure(format::size(item.sizes.get(self.mode)))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(palette.strong),
-                                        ),
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(if background.is_some() {
+                                            palette.strong
+                                        } else {
+                                            palette.text
+                                        })
+                                        .child(name),
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .gap(px(8.))
+                                        .flex_1()
+                                        .flex_shrink(4.)
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
                                         .text_size(TEXT_SM)
                                         .text_color(palette.muted)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis_start()
-                                                .child(folder),
-                                        )
-                                        .child(div().flex_none().child(destination)),
+                                        .child(folder),
+                                )
+                                .when(permanent, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(TEXT_SM)
+                                            .text_color(palette.danger)
+                                            .child("Delete"),
+                                    )
+                                })
+                                .child(
+                                    ui::figure(format::size(item.sizes.get(self.mode)))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.strong),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -401,16 +401,14 @@ impl Render for BasketPanel {
         if self.basket.is_empty() {
             return panel.child(empty(self.reclaimable.get(self.mode), &palette));
         }
-        let count = format::items(self.basket.len() as u64);
+        // With one item the total is that item's size, already in its row.
+        let total = (self.basket.len() > 1).then(|| {
+            ui::figure(format::size(self.total()))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.strong)
+        });
         panel
-            .child(
-                header(&palette).child(
-                    div()
-                        .text_size(TEXT_SM)
-                        .text_color(palette.muted)
-                        .child(count),
-                ),
-            )
+            .child(header(&palette).children(total))
             .child(
                 uniform_list("basket", self.basket.len(), cx.processor(Self::rows))
                     .track_scroll(&self.list)
@@ -420,17 +418,9 @@ impl Render for BasketPanel {
             .child(
                 div()
                     .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
                     .p(px(12.))
                     .border_t_1()
                     .border_color(palette.hairline)
-                    .child(parts::figure_line(
-                        "Total",
-                        format::size(self.total()),
-                        &palette,
-                    ))
                     .child(
                         parts::button("review", "Review", "⌘↩", Tone::Primary, &palette)
                             .w_full()
@@ -460,8 +450,17 @@ fn header(palette: &Palette) -> Div {
         )
 }
 
-/// The empty basket: what it is for, how to fill it, and what the reclaimable folders hold.
+/// The empty basket: how to fill it, and what the reclaimable folders hold when they hold
+/// anything, which opens the lens.
 fn empty(reclaimable: u64, palette: &Palette) -> Div {
+    let hint = |keys: &'static str| {
+        div()
+            .h(ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(ui::kbd(keys, palette))
+    };
     div()
         .size_full()
         .flex()
@@ -470,34 +469,28 @@ fn empty(reclaimable: u64, palette: &Palette) -> Div {
         .child(
             div()
                 .px(px(12.))
-                .text_size(TEXT_SM)
-                .text_color(palette.muted)
-                .child("Nothing marked. Mark a row with Space to collect it here. Nothing is removed until you apply the basket."),
-        )
-        .child(
-            div()
-                .mt(px(16.))
-                .mx(px(12.))
-                .pt(px(12.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .border_t_1()
-                .border_color(palette.hairline)
-                .child(parts::figure_line(
-                    "Reclaimable",
-                    format::size(reclaimable),
-                    palette,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(TEXT_SM)
-                        .text_color(palette.muted)
-                        .child(ui::kbd("⌘L", palette))
-                        .child("Reclaimable lens"),
-                ),
+                .text_size(TEXT_SM)
+                .text_color(palette.muted)
+                .child(hint("Space").child("marks a row"))
+                .when(reclaimable > 0, |hints| {
+                    let hover = palette.text;
+                    hints.child(
+                        hint("⌘L")
+                            .id("reclaimable")
+                            .cursor_pointer()
+                            .hover(move |line| line.text_color(hover))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ReclaimableLens), cx);
+                            })
+                            .child(
+                                ui::figure(format::size(reclaimable))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text),
+                            )
+                            .child("reclaimable"),
+                    )
+                }),
         )
 }

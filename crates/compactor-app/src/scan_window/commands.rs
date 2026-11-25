@@ -128,11 +128,13 @@ impl ScanWindow {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
-    /// Esc closes the topmost thing: the palette, find or go to path, then the lens or the rules
-    /// view, then the focused column's filter. The lens covers the columns, so while it is open
-    /// it is above their filter. The basket's dialogs take Esc before any of these.
+    /// Esc closes the topmost thing: the keys card, the palette, find or go to path, then the
+    /// lens or the rules view, then the focused column's filter. The lens covers the columns, so
+    /// while it is open it is above their filter. The basket's dialogs take Esc before any of
+    /// these.
     pub(super) fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_overlay(window, cx)
+        if self.close_keys(cx)
+            || self.close_overlay(window, cx)
             || self.close_lens(window, cx)
             || self.clear_filter(window, cx)
         {

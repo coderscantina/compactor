@@ -23,7 +23,7 @@ use super::find::Find;
 use super::goto::GoTo;
 use super::palette::Palette;
 use crate::actions::{ApplyBasket, CopyPath};
-use crate::theme::{self, HEADER_HEIGHT, TEXT_SM};
+use crate::theme::{self, TEXT_SM, TITLE_BAR_HEIGHT};
 
 pub(super) enum Kind {
     Palette(Palette),
@@ -180,7 +180,7 @@ pub(super) fn render(
     let colors = theme::palette(cx);
     let viewport = window.viewport_size();
     // The list gets what is left under the header, the field and a margin at the bottom.
-    let list_height = (viewport.height - HEADER_HEIGHT - FIELD_HEIGHT - px(40.)).max(px(108.));
+    let list_height = (viewport.height - TITLE_BAR_HEIGHT - FIELD_HEIGHT - px(40.)).max(px(108.));
     let (input, body) = match &overlay.kind {
         Kind::Palette(palette) => (&palette.input, palette.render(list_height, &colors, cx)),
         Kind::Find(find) => (&find.input, find.render(this, list_height, &colors, cx)),
@@ -241,7 +241,7 @@ pub(super) fn render(
             .flex()
             .justify_center()
             .items_start()
-            .pt(HEADER_HEIGHT + px(8.))
+            .pt(TITLE_BAR_HEIGHT + px(8.))
             .px(px(16.))
             .on_mouse_down(
                 MouseButton::Left,

@@ -1,43 +1,54 @@
-//! The header in the transparent title bar: the target's name, the scan's progress and the
-//! volume figures.
+//! The one-line title bar: a breadcrumb from the scan root to the selection beside the window
+//! buttons, and the scan's total and progress at the right end. A click on a segment selects
+//! that folder in its column. A long path gives up its middle segments first. The breadcrumb's
+//! tooltip is the selection's absolute path, which Cmd+C copies.
+//!
+//! The right end is laid out first and never moves when the breadcrumb changes length: the
+//! breadcrumb gets what is left.
 
-use compactor_scan::{SizeMode, Tree};
+use compactor_scan::{EntryId, SizeMode, Tree};
 use gpui::{
-    Div, FontWeight, Hsla, InteractiveElement, MouseButton, ParentElement, Pixels, Styled, div,
-    prelude::FluentBuilder, px,
+    AnyElement, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun,
+    Window, div, font, prelude::FluentBuilder, px,
 };
+use gpui_component::tooltip::Tooltip;
 
-use super::{ScanWindow, target_name};
+use super::{Row, ScanWindow, target_name};
 use crate::format;
-use crate::theme::{HEADER_HEIGHT, Palette, TEXT_SM, TRAFFIC_LIGHTS};
+use crate::theme::{self, Palette, TEXT_BASE, TEXT_SM, TITLE_BAR_HEIGHT, TRAFFIC_LIGHTS};
 use crate::ui;
 
-const FIGURE_HEIGHT: Pixels = px(20.);
+/// Space between a segment and the slash after it.
+const SEPARATOR_GAP: Pixels = px(6.);
+/// Space between the breadcrumb and the status.
+const GAP: Pixels = px(16.);
+const PADDING_RIGHT: Pixels = px(16.);
 
-pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
-    let muted: Hsla = palette.muted.into();
-    let root = tree.entry(tree.root());
-    let items = root.map_or(0, |root| root.items());
-    let progress = if this.full_scan.is_some() {
-        format!("Scanning, {} so far", format::items(items))
-    } else if this.is_scanning() {
-        format!("Rescanning, {}", format::items(items))
-    } else {
-        match this.finished {
-            Some(elapsed) => format!("{} in {}", format::items(items), format::duration(elapsed)),
-            None => format::items(items),
-        }
-    };
-    let blocked = tree.blocked_count();
+struct Segment {
+    /// `None` for the "Not accounted for" row, which is not a folder to go to.
+    id: Option<EntryId>,
+    name: SharedString,
+}
+
+pub(super) fn render(
+    this: &ScanWindow,
+    tree: &Tree,
+    palette: &Palette,
+    entity: Entity<ScanWindow>,
+    window: &mut Window,
+) -> Div {
+    let (status, status_width) = status(this, tree, palette, window);
+    let budget = window.viewport_size().width - TRAFFIC_LIGHTS - PADDING_RIGHT - GAP - status_width;
 
     div()
-        .h(HEADER_HEIGHT)
+        .h(TITLE_BAR_HEIGHT)
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(16.))
+        .gap(GAP)
         .pl(TRAFFIC_LIGHTS)
-        .pr(px(16.))
+        .pr(PADDING_RIGHT)
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 {
                 window.titlebar_double_click();
@@ -46,98 +57,255 @@ pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
             }
         })
         .child(
-            div()
-                .flex_1()
-                .min_w(px(340.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.strong)
-                        .child(target_name(tree)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .text_size(TEXT_SM)
-                        .text_color(muted)
-                        .font_features(ui::tabular())
-                        .child(div().flex_shrink_1().min_w_0().truncate().child(progress))
-                        .when(blocked > 0, |line| {
-                            let text = if blocked == 1 {
-                                "1 folder blocked".to_string()
-                            } else {
-                                format!("{} folders blocked", format::count(blocked))
-                            };
-                            line.child(ui::note(Some("lock"), text, muted))
-                        }),
-                ),
+            breadcrumb(segments(this, tree), budget, palette, entity, window).when_some(
+                this.acting_entry().and_then(|id| tree.path(id)),
+                |crumb, path| {
+                    let path: SharedString = path.display().to_string().into();
+                    crumb.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                },
+            ),
         )
-        .child(figures(this, tree, palette))
+        .child(status)
 }
 
-/// Space on the volume, or the folder's total and the volume's free space for a folder root.
-fn figures(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
+/// The path from the scan root to the selection: the root's name, then every folder down to the
+/// selected row.
+fn segments(this: &ScanWindow, tree: &Tree) -> Vec<Segment> {
+    let (leaf, synthetic) = match this.acting_entry() {
+        Some(id) => (Some(id), false),
+        None => (
+            Some(this.navigator.active_column().dir()),
+            this.selected() == Some(Row::NotAccountedFor),
+        ),
+    };
+    let mut chain = Vec::new();
+    let mut next = leaf;
+    while let Some(id) = next {
+        let Some(entry) = tree.entry(id) else { break };
+        let name = if id == tree.root() {
+            target_name(tree)
+        } else {
+            entry.name().to_string_lossy().into_owned().into()
+        };
+        chain.push(Segment { id: Some(id), name });
+        next = entry.parent();
+    }
+    chain.reverse();
+    if synthetic {
+        chain.push(Segment {
+            id: None,
+            name: "Not accounted for".into(),
+        });
+    }
+    chain
+}
+
+fn breadcrumb(
+    segments: Vec<Segment>,
+    budget: Pixels,
+    palette: &Palette,
+    entity: Entity<ScanWindow>,
+    window: &mut Window,
+) -> Stateful<Div> {
+    let last = segments.len().saturating_sub(1);
+    let slash = measure(window, "/", TEXT_BASE, FontWeight::NORMAL) + SEPARATOR_GAP * 2.;
+    let widths: Vec<Pixels> = segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| {
+            let weight = if index == last {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            };
+            measure(window, &segment.name, TEXT_BASE, weight)
+        })
+        .collect();
+    let ellipsis = measure(window, "…", TEXT_BASE, FontWeight::NORMAL) + slash;
+    let full: Pixels = widths.iter().copied().sum::<Pixels>() + slash * last as f32;
+
+    // Which segments show: all when they fit, otherwise the root, an ellipsis and as many
+    // segments from the end as fit. The last one always shows and truncates when it must.
+    let mut shown: Vec<usize> = (0..segments.len()).collect();
+    let mut collapsed = false;
+    if full > budget && segments.len() > 2 {
+        let mut used = widths[0] + slash + ellipsis + widths[last];
+        let mut tail = vec![last];
+        for index in (1..last).rev() {
+            if used + widths[index] + slash > budget {
+                break;
+            }
+            used += widths[index] + slash;
+            tail.push(index);
+        }
+        tail.reverse();
+        shown = std::iter::once(0).chain(tail).collect();
+        collapsed = shown.len() < segments.len();
+    }
+
+    let muted: Hsla = palette.muted.into();
+    let separator = || {
+        div()
+            .flex_none()
+            .px(SEPARATOR_GAP)
+            .text_color(palette.faint)
+            .child("/")
+    };
+    let mut items: Vec<AnyElement> = Vec::new();
+    for (position, index) in shown.iter().copied().enumerate() {
+        if position > 0 {
+            items.push(separator().into_any_element());
+        }
+        if collapsed && position == 1 {
+            items.push(
+                div()
+                    .flex_none()
+                    .text_color(muted)
+                    .child("…")
+                    .into_any_element(),
+            );
+            items.push(separator().into_any_element());
+        }
+        let segment = &segments[index];
+        let is_last = index == last;
+        let hover: Hsla = palette.text.into();
+        let mut element = div()
+            .min_w_0()
+            .truncate()
+            .when(!is_last, |segment| segment.flex_none())
+            .text_color(if is_last {
+                palette.strong
+            } else {
+                palette.muted
+            })
+            .when(is_last, |segment| segment.font_weight(FontWeight::MEDIUM))
+            .child(segment.name.clone());
+        if let (Some(id), false) = (segment.id, is_last) {
+            let entity = entity.clone();
+            element = element
+                .hover(move |segment| segment.text_color(hover))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    // The title bar would start a window move otherwise.
+                    cx.stop_propagation();
+                    entity.update(cx, |this, cx| this.go_to_segment(id, window, cx));
+                });
+        }
+        items.push(element.into_any_element());
+    }
+
+    div()
+        .id("breadcrumb")
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .children(items)
+}
+
+/// The scan's state at the right end, small: progress while it runs, blocked folders when there
+/// are any, then the total, labelled only in logical mode. A volume shows its used and free
+/// space. Returns its measured width so the breadcrumb knows its room.
+fn status(this: &ScanWindow, tree: &Tree, palette: &Palette, window: &mut Window) -> (Div, Pixels) {
+    let root = tree.entry(tree.root());
+    let items = root.map_or(0, |root| root.items());
+    let progress = if this.full_scan.is_some() {
+        Some(format!("Scanning, {}", format::items(items)))
+    } else if this.is_scanning() {
+        Some("Rescanning".to_string())
+    } else {
+        None
+    };
+    let blocked = tree.blocked_count();
+    let blocked = (blocked > 0).then(|| format!("{} blocked", format::count(blocked)));
+    // On disk is what the user expects; only the other mode needs a word.
     let mode_label = match this.size_mode() {
-        SizeMode::Disk => "on disk",
+        SizeMode::Disk => "",
         SizeMode::Logical => "logical",
     };
     let total = tree.totals().get(this.size_mode());
-    let mut pairs = Vec::new();
-    match tree.volume() {
+    let figures: Vec<(String, &str)> = match tree.volume() {
         Some(volume)
             if tree
                 .path(tree.root())
                 .is_some_and(|root| root == volume.mount_point) =>
         {
-            pairs.push((format::size(volume.used), "used"));
-            pairs.push((format::size(volume.free), "free"));
-            if let Some(purgeable) = volume.purgeable {
-                pairs.push((format::size(purgeable), "purgeable"));
-            }
-            pairs.push((format::size(volume.capacity), "capacity"));
+            vec![
+                (format::size(volume.used), "used"),
+                (format::size(volume.free), "free"),
+            ]
         }
-        Some(volume) => {
-            pairs.push((format::size(total), mode_label));
-            pairs.push((format::size(volume.free), "free"));
-        }
-        // The scanner reads the volume shortly after the scan starts. Until then the window
-        // can't tell a volume from a folder, so it shows no figures rather than the wrong kind.
-        None if this.full_scan.is_some() => {}
-        None => pairs.push((format::size(total), mode_label)),
+        // Until the scanner read the volume the window can't tell a volume from a folder.
+        None if this.full_scan.is_some() => Vec::new(),
+        _ => vec![(format::size(total), mode_label)],
+    };
+
+    let gap = px(12.);
+    let mut width = px(0.);
+    let mut parts = 0;
+    let mut add = |part: Pixels| {
+        width += part;
+        parts += 1;
+    };
+    if let Some(progress) = &progress {
+        add(measure(window, progress, TEXT_SM, FontWeight::NORMAL));
     }
-    // Figures that don't fit wrap onto a hidden second line, so a narrow window drops them whole
-    // from the end: capacity first, used last.
-    div()
-        .flex_shrink_1()
-        .min_w_0()
-        .h(FIGURE_HEIGHT)
-        .overflow_hidden()
+    if let Some(blocked) = &blocked {
+        add(theme::ICON_SM + px(4.) + measure(window, blocked, TEXT_SM, FontWeight::NORMAL));
+    }
+    for (value, label) in &figures {
+        let label = if label.is_empty() {
+            px(0.)
+        } else {
+            px(4.) + measure(window, label, TEXT_SM, FontWeight::NORMAL)
+        };
+        add(measure(window, value, TEXT_SM, FontWeight::MEDIUM) + label);
+    }
+    let width = width + gap * (parts.max(1) - 1) as f32;
+
+    let muted: Hsla = palette.muted.into();
+    let element = div()
+        .flex_none()
         .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap_x(px(14.))
-        .children(pairs.into_iter().map(|(value, label)| {
+        .items_baseline()
+        .gap(gap)
+        .text_size(TEXT_SM)
+        .text_color(muted)
+        .font_features(ui::tabular())
+        .whitespace_nowrap()
+        .children(progress)
+        .children(blocked.map(|text| ui::note(Some("lock"), text, muted).flex_shrink_0()))
+        .children(figures.into_iter().map(|(value, label)| {
             div()
-                .h(FIGURE_HEIGHT)
                 .flex()
                 .items_baseline()
-                .gap(px(5.))
-                .child(
-                    ui::figure(value)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.strong),
-                )
+                .gap(px(4.))
                 .child(
                     div()
-                        .text_size(TEXT_SM)
-                        .text_color(palette.muted)
-                        .whitespace_nowrap()
-                        .child(label),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text)
+                        .child(value),
                 )
-        }))
+                .when(!label.is_empty(), |figure| figure.child(label))
+        }));
+    (element, width)
+}
+
+/// The width of one line of Geist text.
+fn measure(window: &Window, text: &str, size: Pixels, weight: FontWeight) -> Pixels {
+    let mut font = font(theme::SANS);
+    font.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.to_string().into(), size, &[run], None)
+        .width
 }

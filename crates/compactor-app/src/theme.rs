@@ -26,7 +26,7 @@ const fn hexa(rgb: u32, a: f32) -> Rgba {
 /// Colors by role. Surfaces closer to the viewer are lighter, in both appearances.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-    /// The window behind everything: header, path bar, footer.
+    /// The window behind everything: title bar, strips, the bottom strip.
     pub frame: Rgba,
     /// The columns and the basket panel.
     pub canvas: Rgba,
@@ -49,7 +49,7 @@ pub struct Palette {
     pub selection_quiet: Rgba,
     /// Hovered rows.
     pub hover: Rgba,
-    /// Keyboard hints in the footer.
+    /// Keyboard hints in the bottom strip.
     pub kbd: Rgba,
     pub kbd_text: Rgba,
     pub danger: Rgba,
@@ -190,22 +190,34 @@ impl Palette {
 pub const SANS: &str = "Geist";
 /// Body text, values and table text.
 pub const TEXT_BASE: Pixels = px(15.);
-/// Secondary lines: progress, figures under a value, footer labels.
+/// Secondary lines: progress, figures under a value, the bottom strip.
 pub const TEXT_SM: Pixels = px(13.);
 pub const RADIUS: Pixels = px(6.);
 pub const ICON_SM: Pixels = px(14.);
 
-/// Height of one row in a column.
-pub const ROW_HEIGHT: Pixels = px(36.);
-/// Two columns and the basket fill the 720 px minimum width exactly.
+/// One row everywhere in the scan window: the columns, the lens, the palette, find, the rules
+/// view and the basket list. One line of 15 px text.
+pub const ROW_HEIGHT: Pixels = px(28.);
+/// A column's width until the user sets one. Two columns and the basket fill the 720 px minimum
+/// width exactly.
 pub const COLUMN_WIDTH: Pixels = px(252.);
+/// The narrowest and widest a column can be dragged or fitted.
+pub const COLUMN_MIN_WIDTH: Pixels = px(160.);
+pub const COLUMN_MAX_WIDTH: Pixels = px(640.);
+/// How far Widen column and Narrow column move a column's edge.
+pub const COLUMN_STEP: Pixels = px(24.);
+/// The size cell on the right of a column row: room for "999.9 MB" in tabular figures.
+pub const SIZE_CELL_WIDTH: Pixels = px(76.);
 pub const BASKET_WIDTH: Pixels = px(216.);
+/// The picker's and the settings' header.
 pub const HEADER_HEIGHT: Pixels = px(52.);
-pub const PATH_BAR_HEIGHT: Pixels = px(32.);
+/// The scan window's one-line title bar with the breadcrumb.
+pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
+/// The scan window's strip under the columns, and the picker's footer.
 pub const FOOTER_HEIGHT: Pixels = px(32.);
 /// Room for the window buttons in the transparent title bar.
 pub const TRAFFIC_LIGHTS: Pixels = px(84.);
-/// An item of the basket panel and the preview: name and size over its folder.
+/// An item of the basket preview: name and size over its folder.
 pub const BASKET_ROW_HEIGHT: Pixels = px(48.);
 
 /// The theme of the app: what the user picked and what the system shows.

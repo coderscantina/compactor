@@ -24,7 +24,7 @@ use super::overlay::{self, Kind, Overlay};
 use crate::actions::FindInScan;
 use crate::format;
 use crate::fuzzy::Matcher;
-use crate::theme::{self, Palette as Colors, TEXT_SM};
+use crate::theme::{self, Palette as Colors, ROW_HEIGHT, TEXT_SM};
 use crate::ui;
 
 /// The most results the list shows.
@@ -33,7 +33,6 @@ pub const LIMIT: usize = 200;
 const STEP: usize = 20_000;
 /// How often the snapshot is taken again while a scan runs.
 const REFRESH: Duration = Duration::from_secs(1);
-const RESULT_HEIGHT: Pixels = px(48.);
 
 /// The names of a scan with their ids and sizes, for searching off the main thread.
 pub struct Snapshot {
@@ -346,7 +345,7 @@ impl Find {
             range
                 .map(|index| {
                     let Some(entry) = find.results.get(index).and_then(|id| tree.entry(*id)) else {
-                        return div().h(RESULT_HEIGHT).into_any_element();
+                        return div().h(ROW_HEIGHT).into_any_element();
                     };
                     let parent = entry
                         .parent()
@@ -358,7 +357,7 @@ impl Find {
                     div()
                         .id(("result", index))
                         .w_full()
-                        .h(RESULT_HEIGHT)
+                        .h(ROW_HEIGHT)
                         .flex()
                         .items_center()
                         .gap(px(12.))
@@ -374,32 +373,25 @@ impl Find {
                                 this.jump_to_find_selection(window, cx);
                             });
                         })
+                        // One line: the name, then its folder, which gives way first.
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if selected { colors.strong } else { colors.text })
+                                .child(entry.name().to_string_lossy().into_owned()),
+                        )
                         .child(
                             div()
                                 .flex_1()
+                                .flex_shrink(4.)
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(if selected {
-                                            colors.strong
-                                        } else {
-                                            colors.text
-                                        })
-                                        .child(entry.name().to_string_lossy().into_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(TEXT_SM)
-                                        .text_color(colors.muted)
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis_start()
-                                        .child(parent),
-                                ),
+                                .text_size(TEXT_SM)
+                                .text_color(colors.muted)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis_start()
+                                .child(parent),
                         )
                         .child(
                             ui::figure(format::size(entry.size(mode)))
@@ -411,7 +403,7 @@ impl Find {
                 .collect()
         })
         .track_scroll(&self.list)
-        .h((RESULT_HEIGHT * self.results.len() as f32 + px(12.)).min(height - px(36.)))
+        .h((ROW_HEIGHT * self.results.len() as f32 + px(12.)).min(height - px(36.)))
         .p(px(6.));
         let count = if self.total > self.results.len() {
             format!(

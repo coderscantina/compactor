@@ -10,6 +10,7 @@
 //! update_check = true
 //! access_hint = true
 //! helper_hint = true
+//! column_widths = 380 160
 //! recent = 1764072000 /Users/mike/Development
 //! ```
 //!
@@ -47,6 +48,9 @@ pub struct Prefs {
     pub access_hint: bool,
     /// Whether folders and items only root can reach offer the root helper.
     pub helper_hint: bool,
+    /// The last width the user set for each column position, in pixels. A new scan window
+    /// starts with them, positions past the end use the default.
+    pub column_widths: Vec<f32>,
     /// Most recent first, at most [`RECENTS`], one per path.
     pub recents: Vec<Recent>,
 }
@@ -67,6 +71,7 @@ impl Default for Prefs {
             update_check: true,
             access_hint: true,
             helper_hint: true,
+            column_widths: Vec::new(),
             recents: Vec::new(),
         }
     }
@@ -124,6 +129,12 @@ impl Prefs {
                 "update_check" => prefs.update_check = value != "false",
                 "access_hint" => prefs.access_hint = value != "false",
                 "helper_hint" => prefs.helper_hint = value != "false",
+                "column_widths" => {
+                    prefs.column_widths = value
+                        .split_whitespace()
+                        .map_while(|width| width.parse::<f32>().ok().filter(|w| w.is_finite()))
+                        .collect();
+                }
                 "recent" if prefs.recents.len() < RECENTS => {
                     let Some((seconds, path)) = value.split_once(' ') else {
                         continue;
@@ -163,6 +174,10 @@ impl Prefs {
             self.access_hint,
             self.helper_hint,
         );
+        if !self.column_widths.is_empty() {
+            let widths: Vec<String> = self.column_widths.iter().map(f32::to_string).collect();
+            text.push_str(&format!("column_widths = {}\n", widths.join(" ")));
+        }
         for recent in &self.recents {
             // A path that isn't UTF-8 or holds a line break can't be written as one line.
             let Some(path) = recent.path.to_str().filter(|path| !path.contains('\n')) else {
@@ -286,6 +301,7 @@ mod tests {
             update_check: false,
             access_hint: false,
             helper_hint: false,
+            column_widths: vec![380., 160.5],
             recents: Vec::new(),
         };
         prefs.add_recent("/Volumes/Backup Disk".into(), at(1_700_000_000));

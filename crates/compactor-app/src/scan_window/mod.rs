@@ -1,5 +1,5 @@
-//! The scan window: header, size-sorted columns with the basket panel on the right, path bar and
-//! key footer, for one scan.
+//! The scan window: a one-line title bar with the breadcrumb, size-sorted columns with the basket
+//! panel on the right, and one strip under them, for one scan.
 //!
 //! [`ScanWindow`] is the one entity of the window. Later milestones call its public methods
 //! instead of reaching into its parts:
@@ -25,16 +25,18 @@
 mod basket_slot;
 mod columns;
 mod commands;
+mod detail;
 mod filter;
 pub mod find;
 mod footer;
 pub mod goto;
 mod header;
+mod keys;
 pub mod navigation;
 mod overlay;
 mod palette;
-mod path_bar;
 pub mod row;
+pub mod widths;
 
 use std::collections::HashMap;
 use std::io;
@@ -55,7 +57,7 @@ use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};
 use crate::basket::OpenTrash;
 use crate::reclaimable::{self, Reclaimable};
-use crate::theme::{self, BASKET_WIDTH, COLUMN_WIDTH, ROW_HEIGHT};
+use crate::theme::{self, BASKET_WIDTH, ROW_HEIGHT, TITLE_BAR_HEIGHT};
 use basket_slot::BasketSlot;
 pub use navigation::{Navigator, Row};
 pub use row::{Decoration, Decorator, Tag};
@@ -84,7 +86,8 @@ pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(18.))),
+                // Centred in the one-line title bar.
+                traffic_light_position: Some(point(px(16.), (TITLE_BAR_HEIGHT - px(14.)) / 2.)),
             }),
             // An unfocused window otherwise drops to 30 fps while its scan streams in.
             inactive_frame_interval: None,
@@ -129,12 +132,18 @@ pub struct ScanWindow {
     /// One scroll handle per column, keyed by the column's folder.
     lists: Vec<(EntryId, UniformListScrollHandle)>,
     columns_scroll: ScrollHandle,
+    /// Column widths by position, for as long as the window lives.
+    widths: widths::ColumnWidths,
+    /// The column divider being dragged.
+    drag: Option<columns::ColumnDrag>,
     /// The column count, focused column and window size the scroll positions were last set for.
     strip: Option<(usize, usize, Size<Pixels>)>,
     focus: FocusHandle,
     decorators: Vec<Decorator>,
     basket: BasketSlot,
-    detail: path_bar::Detail,
+    detail: detail::Detail,
+    /// The keys card is open.
+    keys_open: bool,
     pub(crate) reclaimable: Reclaimable,
     /// The palette, find or go to path, when one is open.
     overlay: Option<overlay::Overlay>,
@@ -187,11 +196,14 @@ impl ScanWindow {
             last_sort: Instant::now(),
             lists: Vec::new(),
             columns_scroll: ScrollHandle::new(),
+            widths: widths::ColumnWidths::from_saved(&crate::prefs::get(cx).column_widths),
+            drag: None,
             strip: None,
             focus,
             decorators: vec![Rc::new(reclaimable::tag)],
             basket: BasketSlot::default(),
-            detail: path_bar::Detail::default(),
+            detail: detail::Detail::default(),
+            keys_open: false,
             reclaimable,
             overlay: None,
             filter: None,
@@ -273,7 +285,7 @@ impl ScanWindow {
     pub fn tree_changed(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         self.resort_due = true;
-        self.detail = path_bar::Detail::default();
+        self.detail = detail::Detail::default();
         cx.notify();
     }
 
@@ -335,10 +347,13 @@ impl ScanWindow {
         let items = tree.entry(tree.root()).map_or(0, |root| root.items());
         drop(tree);
         format!(
-            "columns={} active={} mode={mode} jobs={} items={items} selected={selected}{}",
+            "columns={} widths={} active={} mode={mode} jobs={} items={items} keys={} \
+             selected={selected}{}",
             self.navigator.columns().len(),
+            self.describe_widths(),
             self.navigator.active(),
             self.jobs.len(),
+            self.keys_open,
             self.describe_overlay(cx),
         )
     }
@@ -353,7 +368,7 @@ impl ScanWindow {
                 }
                 self.resort_due = true;
                 // A rescanned file may have a new date.
-                self.detail = path_bar::Detail::default();
+                self.detail = detail::Detail::default();
             }
         }
         self.dirty = true;
@@ -417,8 +432,8 @@ impl ScanWindow {
             self.reveal_selection();
         }
         let width = size.width - BASKET_WIDTH;
-        let overflow = (COLUMN_WIDTH * count as f32 - width).max(px(0.));
-        let x = overflow.min(COLUMN_WIDTH * active as f32);
+        let overflow = (self.column_left(count) - width).max(px(0.));
+        let x = overflow.min(self.column_left(active));
         self.columns_scroll.set_offset(point(-x, px(0.)));
     }
 
@@ -469,6 +484,14 @@ impl ScanWindow {
         }
     }
 
+    /// A click on a breadcrumb segment: selects that folder in its column and gives the columns
+    /// the keyboard, closing the lens when it is open.
+    fn go_to_segment(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_lens(window, cx);
+        window.focus(&self.focus, cx);
+        self.navigate_to(id, cx);
+    }
+
     /// Selects a clicked row and focuses the columns.
     fn click(&mut self, column: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -511,7 +534,7 @@ impl ScanWindow {
         self.set_size_mode(mode, cx);
     }
 
-    /// What the footer and the palette need to pick the actions that apply. Over the lens the
+    /// What the strip and the palette need to pick the actions that apply. Over the lens the
     /// selection is the lens's row, which Enter shows in the columns.
     fn footer_selection(&self, tree: &Tree, window: &Window, cx: &App) -> actions::Selection {
         let lens = self.lens_open();
@@ -533,6 +556,9 @@ impl ScanWindow {
             markable: entry
                 .zip(panel)
                 .is_some_and(|(id, panel)| panel.basket().toggles(tree, id)),
+            marked: entry
+                .zip(panel)
+                .is_some_and(|(id, panel)| panel.basket().is_marked(id)),
             basket: panel.is_some_and(|panel| !panel.is_empty()),
             access_hint: crate::access_hint::shows(self, cx),
             focus,
@@ -551,19 +577,25 @@ impl Render for ScanWindow {
         {
             window.focus(&lens.clone(), cx);
         }
-        path_bar::request(self, cx);
-        self.quick_look_follow();
         let palette = theme::palette(cx);
+        // The lens picks its selection while it renders, which the header and the strip show.
+        let lens = reclaimable::overlay(self, &palette, cx);
+        detail::request(self, cx);
+        self.quick_look_follow();
         let entity = cx.entity();
-        let (header, path_bar, selection) = {
+        let (header, summary, selection) = {
             let tree = self.scan.read();
             (
-                header::render(self, &tree, &palette),
-                path_bar::render(self, &tree, &palette),
+                header::render(self, &tree, &palette, entity.clone(), window),
+                detail::render(self, &tree, &palette),
                 self.footer_selection(&tree, window, cx),
             )
         };
-        let lens = reclaimable::overlay(self, &palette, cx);
+        let handles = if self.lens_open() {
+            Vec::new()
+        } else {
+            columns::handles(self, window, &entity, &palette)
+        };
 
         div()
             .size_full()
@@ -587,6 +619,8 @@ impl Render for ScanWindow {
             .on_action(cx.listener(Self::show_rules))
             .on_action(cx.listener(Self::open_rules_file))
             .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::show_keys))
+            .on_action(cx.listener(Self::reset_column_widths))
             .on_action(cx.listener(Self::find_in_scan))
             .on_action(cx.listener(Self::go_to_path))
             .on_action(cx.listener(Self::quick_look))
@@ -603,6 +637,7 @@ impl Render for ScanWindow {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .flex()
                     .bg(palette.canvas)
                     .border_y_1()
@@ -628,15 +663,19 @@ impl Render for ScanWindow {
                                         .on_action(cx.listener(Self::rescan_selected))
                                         .on_action(cx.listener(Self::toggle_mark))
                                         .on_action(cx.listener(Self::focus_basket))
-                                        .on_action(cx.listener(Self::filter_column)),
+                                        .on_action(cx.listener(Self::filter_column))
+                                        .on_action(cx.listener(Self::widen_column))
+                                        .on_action(cx.listener(Self::narrow_column)),
                                 )
                                 .children(filter::render(self, &palette)),
                         )
                     })
-                    .child(self.basket.render(&palette)),
+                    .child(self.basket.render(&palette))
+                    .children(handles),
             )
-            .child(path_bar)
-            .child(footer::render(selection, &palette))
+            .child(footer::render(summary, selection, &palette))
             .children(overlay::render(self, window, cx))
+            .children(keys::render(self, window, cx))
+            .children(columns::drag_layer(self, cx))
     }
 }

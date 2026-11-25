@@ -16,7 +16,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use super::ScanWindow;
 use super::overlay;
 use crate::actions::{ApplyBasket, CopyPath, FilterColumn};
-use crate::theme::{self, COLUMN_WIDTH, Palette as Colors, ROW_HEIGHT};
+use crate::theme::{self, Palette as Colors, ROW_HEIGHT};
 use crate::ui;
 
 /// The bar at the bottom of a filtered column.
@@ -141,8 +141,8 @@ pub(super) fn render(this: &ScanWindow, colors: &Colors) -> Vec<AnyElement> {
                 div()
                     .absolute()
                     .bottom_0()
-                    .left(COLUMN_WIDTH * index as f32 + scrolled)
-                    .w(COLUMN_WIDTH - px(1.))
+                    .left(this.column_left(index) + scrolled)
+                    .w(this.column_width(index) - px(1.))
                     .h(BAR_HEIGHT)
                     .flex()
                     .items_center()
