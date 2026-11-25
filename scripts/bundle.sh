@@ -91,6 +91,9 @@ install_bin() {
   else
     lipo -create "${bins[@]}" -output "$dest"
   fi
+  # The release profile keeps line tables for local debugging. The shipped copy drops them and
+  # local symbols, which is done before signing because it changes the binary.
+  strip -x "$dest"
 }
 
 app="$OUT/$APP_NAME.app"
