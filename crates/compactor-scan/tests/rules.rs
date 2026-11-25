@@ -26,9 +26,8 @@ fn err(user: &str) -> RulesError {
 
 /// Matches `name` inside `/work/p` with the given siblings.
 fn label<'a>(set: &'a RuleSet, name: &str, siblings: &[&str]) -> Option<&'a str> {
-    let path = Path::new("/work/p").join(name);
-    set.matches(name, &path, |s| siblings.contains(&s))
-        .map(|id| set.label(id))
+    set.matches(name, Path::new("/work/p"), |s| siblings.contains(&s))
+        .and_then(|id| set.label(id))
 }
 
 #[test]
@@ -76,12 +75,12 @@ fn builtin_names_need_their_sibling() {
 #[test]
 fn builtin_paths_match_only_under_home() {
     let set = RuleSet::new(Path::new(HOME), None).unwrap();
-    let derived = Path::new("/Users/test/Library/Developer/Xcode/DerivedData");
-    let id = set.matches("DerivedData", derived, |_| false).unwrap();
-    assert_eq!(set.label(id), "Xcode derived data");
-    let elsewhere = Path::new("/Volumes/x/Library/Developer/Xcode/DerivedData");
+    let xcode = Path::new("/Users/test/Library/Developer/Xcode");
+    let id = set.matches("DerivedData", xcode, |_| false).unwrap();
+    assert_eq!(set.label(id), Some("Xcode derived data"));
+    let elsewhere = Path::new("/Volumes/x/Library/Developer/Xcode");
     assert_eq!(set.matches("DerivedData", elsewhere, |_| false), None);
-    let spaced = Path::new("/Users/test/Library/Developer/Xcode/iOS DeviceSupport");
+    let spaced = xcode;
     assert!(
         set.matches("iOS DeviceSupport", spaced, |_| false)
             .is_some()
@@ -146,12 +145,13 @@ fn glob_backtracks() {
 #[test]
 fn user_path_rule_matches_one_directory() {
     let set = set("[[rule]]\nlabel = \"Mine\"\nmatch = \"~/work/cache\"\n");
-    let hit = Path::new("/Users/test/work/cache");
+    let hit = Path::new("/Users/test/work");
     assert_eq!(
-        set.matches("cache", hit, |_| false).map(|id| set.label(id)),
+        set.matches("cache", hit, |_| false)
+            .and_then(|id| set.label(id)),
         Some("Mine")
     );
-    let other = Path::new("/Users/test/other/cache");
+    let other = Path::new("/Users/test/other");
     assert_eq!(set.matches("cache", other, |_| false), None);
 }
 
@@ -227,7 +227,7 @@ fn display_includes_the_line() {
 fn a_million_misses_are_fast() {
     let set = set(CONTRACT_EXAMPLE);
     let names: Vec<String> = (0..1000).map(|i| format!("directory-{i}")).collect();
-    let path = Path::new("/Users/test/work/directory");
+    let path = Path::new("/Users/test/work");
     let start = Instant::now();
     let mut hits = 0;
     for i in 0..1_000_000 {

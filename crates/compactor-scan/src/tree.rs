@@ -5,8 +5,10 @@ use std::ffi::OsStr;
 use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::attr::{Listing, Meta};
+use crate::rules::RuleSet;
 use crate::source::RawEntry;
 use crate::volume::Volume;
 
@@ -51,7 +53,7 @@ pub enum SizeMode {
     Logical,
 }
 
-/// The id of a reclaimable rule that matched an entry. Milestone 05 assigns them.
+/// The id of a reclaimable rule that matched an entry, see [`RuleSet`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RuleId(pub NonZeroU16);
 
@@ -126,6 +128,11 @@ pub struct Tree {
     volume_root: bool,
     /// The generation of the ids handed out since the last root rescan.
     generation: u32,
+    /// Entries tagged with a rule, in insertion order. Removed ones are skipped on reading and
+    /// dropped when a job ends.
+    matched: Vec<EntryId>,
+    /// The rules of the latest job, for the labels of the tags.
+    rules: Option<Arc<RuleSet>>,
 }
 
 /// A read-only view of one entry.
@@ -172,8 +179,14 @@ impl<'a> Entry<'a> {
         self.node().items.into()
     }
 
+    /// The reclaimable rule that tags this directory.
     pub fn rule(&self) -> Option<RuleId> {
         self.node().rule
+    }
+
+    /// The label of the rule that tags this directory, from the rules of the latest job.
+    pub fn rule_label(&self) -> Option<&'a str> {
+        self.tree.rules.as_deref()?.label(self.node().rule?)
     }
 
     /// `None` for the root.
@@ -196,6 +209,8 @@ impl Tree {
             volume,
             volume_root: false,
             generation: 1,
+            matched: Vec::new(),
+            rules: None,
         };
         tree.push_node(root.as_bytes(), Kind::Directory, State::Ok, NONE);
         tree
@@ -293,11 +308,44 @@ impl Tree {
         Some(parts.iter().rev().collect())
     }
 
-    /// Sets or clears the rule tag of an entry.
-    pub fn set_rule(&mut self, id: EntryId, rule: Option<RuleId>) {
-        if self.entry(id).is_some() {
-            self.nodes[id.index as usize].rule = rule;
+    /// Every entry tagged with a reclaimable rule, unsorted. No two of them are nested: the scan
+    /// doesn't look for matches inside a match.
+    pub fn reclaimable(&self) -> impl Iterator<Item = EntryId> + '_ {
+        self.matched
+            .iter()
+            .copied()
+            .filter(|id| self.entry(*id).is_some())
+    }
+
+    /// The sum of the reclaimable entries' sizes: what deleting all of them frees.
+    pub fn reclaimable_total(&self) -> Sizes {
+        let mut total = Sizes::default();
+        for id in self.reclaimable() {
+            total.add(self.nodes[id.index as usize].sizes);
         }
+        total
+    }
+
+    /// The rules of the latest scan or rescan, which name the tags. `None` when it ran without.
+    pub fn rules(&self) -> Option<&RuleSet> {
+        self.rules.as_deref()
+    }
+
+    /// Whether the entry or one of its ancestors is tagged with a rule.
+    pub(crate) fn in_match(&self, id: EntryId) -> bool {
+        let mut index = id.index;
+        while index != NONE {
+            let node = &self.nodes[index as usize];
+            if node.rule.is_some() {
+                return true;
+            }
+            index = node.parent;
+        }
+        false
+    }
+
+    pub(crate) fn set_rules(&mut self, rules: Option<Arc<RuleSet>>) {
+        self.rules = rules;
     }
 
     /// Removes an entry and everything below it after a delete, and updates every ancestor. A
@@ -379,6 +427,7 @@ impl Tree {
         self.names.truncate(name_len);
         self.links.clear();
         self.link_keys.clear();
+        self.matched.clear();
         self.blocked = 0;
         self.generation = self
             .generation
@@ -398,8 +447,11 @@ impl Tree {
 
     /// Returns the growth room of the entry and name buffers once a job is done.
     pub(crate) fn shrink_to_fit(&mut self) {
+        let nodes = &self.nodes;
+        self.matched.retain(|id| !nodes[id.index as usize].removed);
         self.nodes.shrink_to_fit();
         self.names.shrink_to_fit();
+        self.matched.shrink_to_fit();
     }
 
     /// Sets the figures of the root's volume. `volume_root` says whether the root is its mount
@@ -423,7 +475,12 @@ impl Tree {
         let state = self.state_of(meta);
         let id = self.push_node(name, meta.kind, state, parent.index);
         let first = std::mem::replace(&mut self.nodes[parent.index as usize].first_child, id.index);
-        self.nodes[id.index as usize].next_sibling = first;
+        let node = &mut self.nodes[id.index as usize];
+        node.next_sibling = first;
+        if meta.rule.is_some() && state == State::Ok {
+            node.rule = meta.rule;
+            self.matched.push(id);
+        }
         self.for_ancestors(id, |node| node.items += 1);
         self.account(id, meta);
         id

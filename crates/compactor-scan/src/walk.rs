@@ -14,6 +14,7 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use crate::attr::{self, BulkReader, Listing};
+use crate::rules::RuleSet;
 use crate::scan::{Outcome, PROGRESS_INTERVAL, ScanOptions, read, write};
 use crate::tree::{EntryId, Kind, State, Tree};
 use crate::volume::Volume;
@@ -50,12 +51,13 @@ pub(crate) fn rescan(
             return Outcome::Finished;
         }
     };
-    let walk_on = {
+    let (walk_on, in_match) = {
         let mut tree = write(tree);
         if tree.entry(target).is_none() {
             return Outcome::Finished;
         }
-        tree.reset(target, &meta)
+        tree.set_rules(options.rules.clone());
+        (tree.reset(target, &meta), tree.in_match(target))
     };
     if !walk_on {
         progress();
@@ -72,6 +74,7 @@ pub(crate) fn rescan(
             stack: vec![Work {
                 dir: target,
                 path: path.clone(),
+                in_match,
             }],
             active: 0,
             stop: false,
@@ -93,6 +96,8 @@ pub(crate) fn rescan(
 struct Work {
     dir: EntryId,
     path: PathBuf,
+    /// The directory is a rule's match or inside one, so its entries are not matched.
+    in_match: bool,
 }
 
 struct Queue {
@@ -233,7 +238,7 @@ impl Walk<'_> {
                     Ok(0) => break,
                     Ok(_) if listing.len() < CHUNK => {}
                     Ok(_) => {
-                        if !self.insert(work, listing, walk) {
+                        if !self.insert(work, listing, walk, inserted) {
                             return Ok(());
                         }
                         inserted = true;
@@ -244,7 +249,7 @@ impl Walk<'_> {
                     Err(error) => return Err(error),
                 }
             }
-            self.insert(work, listing, walk);
+            self.insert(work, listing, walk, inserted);
             Ok(())
         });
         let Err(error) = result else {
@@ -262,16 +267,23 @@ impl Walk<'_> {
             for raw in &entries {
                 listing.push(raw.name.as_bytes(), raw.meta());
             }
-            self.insert(work, listing, walk);
+            self.insert(work, listing, walk, false);
             return;
         }
         write(self.tree).mark_blocked(work.dir);
         self.changed();
     }
 
-    /// Inserts a listing below `work.dir` and queues its directories. Returns `false` when the
-    /// directory was removed from the tree meanwhile.
-    fn insert(&self, work: &Work, listing: &mut Listing, walk: &mut Vec<(EntryId, usize)>) -> bool {
+    /// Inserts a listing below `work.dir`, tags the directories a rule matches and queues the
+    /// directories. `chunked` says earlier chunks of the directory are in the tree already.
+    /// Returns `false` when the directory was removed from the tree meanwhile.
+    fn insert(
+        &self,
+        work: &Work,
+        listing: &mut Listing,
+        walk: &mut Vec<(EntryId, usize)>,
+        chunked: bool,
+    ) -> bool {
         if listing.is_empty() {
             return true;
         }
@@ -289,6 +301,11 @@ impl Walk<'_> {
                 }
             }
         }
+        if !work.in_match
+            && let Some(rules) = &self.options.rules
+        {
+            self.match_rules(rules, work, listing, chunked);
+        }
         walk.clear();
         if !write(self.tree).insert_listing(work.dir, listing, walk) {
             return false;
@@ -296,14 +313,44 @@ impl Walk<'_> {
         self.changed();
         if !walk.is_empty() {
             let mut queue = lock(&self.queue);
-            queue.stack.extend(walk.iter().map(|&(dir, index)| Work {
-                dir,
-                path: work.path.join(OsStr::from_bytes(listing.get(index).0)),
+            queue.stack.extend(walk.iter().map(|&(dir, index)| {
+                let (name, meta) = listing.get(index);
+                Work {
+                    dir,
+                    path: work.path.join(OsStr::from_bytes(name)),
+                    in_match: work.in_match || meta.rule.is_some(),
+                }
             }));
             drop(queue);
             self.ready.notify_all();
         }
         true
+    }
+
+    /// Sets the rule of every directory in the listing that a rule matches. A sibling is looked
+    /// up in the listing, and for a directory read in chunks also among the entries of earlier
+    /// chunks. A sibling in a later chunk than the match is missed.
+    fn match_rules(&self, rules: &RuleSet, work: &Work, listing: &mut Listing, chunked: bool) {
+        for index in 0..listing.len() {
+            let (name, meta) = listing.get(index);
+            if meta.kind != Kind::Directory || meta.state != State::Ok {
+                continue;
+            }
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
+            let has_sibling = |sibling: &str| {
+                listing.contains(sibling.as_bytes())
+                    || chunked && {
+                        let tree = read(self.tree);
+                        tree.children(work.dir)
+                            .any(|child| tree.entry(child).is_some_and(|e| e.name() == sibling))
+                    }
+            };
+            if let Some(rule) = rules.matches(name, &work.path, has_sibling) {
+                listing.set_rule(index, rule);
+            }
+        }
     }
 
     fn changed(&self) {

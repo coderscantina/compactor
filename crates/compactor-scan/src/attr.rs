@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::tree::{Kind, State};
+use crate::tree::{Kind, RuleId, State};
 
 /// Valid only with `getattrlistbulk`. Missing from the libc crate.
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
@@ -34,6 +34,8 @@ pub(crate) struct Meta {
     pub ino: u64,
     pub disk: u64,
     pub logical: u64,
+    /// The reclaimable rule the walker matched this directory with.
+    pub rule: Option<RuleId>,
 }
 
 /// Entries of one directory with their names in one shared buffer.
@@ -72,6 +74,15 @@ impl Listing {
 
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &Meta)> {
         (0..self.len()).map(|index| self.get(index))
+    }
+
+    /// Whether an entry of this name is in the listing.
+    pub fn contains(&self, name: &[u8]) -> bool {
+        self.iter().any(|(other, _)| other == name)
+    }
+
+    pub fn set_rule(&mut self, index: usize, rule: RuleId) {
+        self.entries[index].2.rule = Some(rule);
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&[u8], &mut Meta)> {
@@ -316,6 +327,7 @@ fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
         ino: u64_at(ino_at),
         disk,
         logical,
+        rule: None,
     };
     Some((name, meta))
 }

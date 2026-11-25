@@ -33,6 +33,7 @@ impl RawEntry {
             ino: self.ino,
             disk: self.disk,
             logical: self.logical,
+            rule: None,
         }
     }
 }
