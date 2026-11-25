@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Empty on purpose. The app is not sandboxed and gpui renders with Metal, which needs no
+     hardened runtime exception. Full Disk Access is a user grant, not an entitlement. Add a key
+     here only after a hardened runtime launch fails without it. -->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>
