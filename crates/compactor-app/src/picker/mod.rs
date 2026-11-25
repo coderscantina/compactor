@@ -20,6 +20,7 @@ use gpui::{
 use gpui_component::Root;
 use gpui_component::input::{Input, InputEvent, InputState};
 
+use crate::material;
 use crate::platform::volumes::{self, MountedVolume};
 use crate::prefs::{self, Recent};
 use crate::theme::{self, FOOTER_HEIGHT, HEADER_HEIGHT, Palette, TEXT_SM, TRAFFIC_LIGHTS};
@@ -496,8 +497,17 @@ fn row(
                 |name| name.to_string_lossy().into_owned(),
             );
             let parent = recent.path.parent().map(tilde).unwrap_or_default();
+            // The type icon is 16 px; its slot keeps the names in line with the 18 px icons above.
+            let icon = material::folder(&folder).render(palette);
             base.h(px(48.))
-                .child(ui::icon("folder", px(18.), palette.muted))
+                .child(
+                    div()
+                        .w(px(18.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .children(icon),
+                )
                 .child(
                     div()
                         .flex_1()

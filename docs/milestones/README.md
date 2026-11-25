@@ -44,3 +44,6 @@ Found by agents and waiting for a task. Remove a line when it's fixed.
 - Column resizing was checked with real pointer events (one drag, one double-click posted through CoreGraphics) and synthetic ones, not with a hand on a trackpad. The drag layer also follows moves and the button release outside the window, which was not exercised.
 - While the lens is open, `?` opens the keys card but the strip doesn't show "? Keys": the lens counts as neither columns nor basket focus for the strip.
 - "Grant Full Disk Access" from the palette was not run, it opens System Settings. It calls the same function as the strip's button.
+- The Material icons were only seen on 1x displays: their 32 px rasters are meant to be exact on Retina, which no screenshot here could show.
+- The Material Icon Theme's names with a parent folder (`.github/workflows`, `.config/xrc`), its opened folder icons and its 49 recolored clones aren't used: those rows show the plain name's icon, the closed folder, or the icon a clone was made from.
+- The app bundle carries no third-party notices. Geist, Hugeicons and the Material Icon Theme are credited by license files beside their assets in the source tree only; MIT asks for the notice in copies of the software.

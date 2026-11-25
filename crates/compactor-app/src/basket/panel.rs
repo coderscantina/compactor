@@ -21,6 +21,7 @@ use super::parts::{self, Tone};
 use super::preview::Preview;
 use crate::actions::{BASKET, FocusBasket, MoveDown, MoveUp, ReclaimableLens, ToggleMark};
 use crate::format;
+use crate::material;
 use crate::scan_window::{Decoration, ScanWindow};
 use crate::theme::{self, Palette, ROW_HEIGHT, TEXT_SM};
 use crate::ui;
@@ -335,6 +336,7 @@ impl BasketPanel {
                                 .px(px(8.))
                                 .rounded(theme::RADIUS)
                                 .when_some(background, |row, color| row.bg(color))
+                                .children(material::entry(&name, item.folder).render(&palette))
                                 .child(
                                     // The folder only gets what the name leaves.
                                     div()

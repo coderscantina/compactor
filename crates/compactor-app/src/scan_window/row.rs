@@ -1,4 +1,4 @@
-//! One row of a column, one line high: mark gutter, folder or state icon, name, quiet notes, the
+//! One row of a column, one line high: mark gutter, type or state icon, name, quiet notes, the
 //! size in a fixed cell, and the share of the parent as a rule along the row's bottom edge.
 //!
 //! Later milestones mark rows through [`Decoration`], filled by the decorators registered with
@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use compactor_scan::{Entry, State};
 use gpui::{
-    App, Div, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful, Styled, div,
-    prelude::FluentBuilder, px, relative,
+    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful,
+    Styled, div, prelude::FluentBuilder, px, relative,
 };
 
 use crate::format;
+use crate::material;
 use crate::theme::{self, Palette, ROW_HEIGHT, SIZE_CELL_WIDTH};
 use crate::ui;
 
@@ -70,9 +71,9 @@ const GAP: Pixels = px(6.);
 /// Everything in a row besides the name, with the column's hairline: what a column needs around
 /// its longest name to show it whole. Two insets, two paddings, the gutter, three gaps, the icon,
 /// the size cell and the hairline; keep it in step with the constants above.
-pub const CHROME: Pixels = px(2. * 4. + 2. * 4. + 8. + 3. * 6. + 14. + 76. + 1.);
+pub const CHROME: Pixels = px(2. * 4. + 2. * 4. + 8. + 3. * 6. + 16. + 76. + 1.);
 
-/// One line: mark gutter, a folder or state icon, the name and its quiet notes, then the size in
+/// One line: mark gutter, the Material icon of the file or folder or a state's icon, the name and its quiet notes, then the size in
 /// a fixed cell. The share of the parent is a 2 px rule along the bottom edge.
 pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Stateful<Div> {
     let muted: Hsla = palette.muted.into();
@@ -84,17 +85,24 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
     } else {
         palette.text.into()
     };
-    // The leading slot tells a folder from a file, and carries the state's icon when there is one.
-    let (icon, note): (Option<(&str, Hsla)>, Option<&str>) = if row.busy {
-        (Some(("refresh", muted)), Some("Rescanning"))
+    // The leading slot shows the file's or folder's type in the theme's colors. A state's quiet
+    // icon wins over the type.
+    let (state_icon, note): (Option<&str>, Option<&str>) = if row.busy {
+        (Some("refresh"), Some("Rescanning"))
     } else {
         match row.state {
-            State::Blocked => (Some(("lock", muted)), Some("No access")),
-            State::Linked => (Some(("link", muted)), Some("Linked")),
-            State::OtherVolume => (Some(("volume", muted)), Some("Other volume")),
-            State::Ok if row.opens => (Some(("folder", faint)), None),
+            State::Blocked => (Some("lock"), Some("No access")),
+            State::Linked => (Some("link"), Some("Linked")),
+            State::OtherVolume => (Some("volume"), Some("Other volume")),
             State::Ok => (None, None),
         }
+    };
+    let icon = match state_icon {
+        Some(name) => Some(ui::icon(name, theme::ICON_SM, muted).into_any_element()),
+        None if row.synthetic => None,
+        None => material::entry(&row.name, row.opens)
+            .render(palette)
+            .map(IntoElement::into_any_element),
     };
     let sized = matches!(row.state, State::Ok | State::Linked);
     let size = if sized {
@@ -134,9 +142,11 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
             .child(mark(&row.decoration, palette))
             .child(
                 div()
-                    .w(theme::ICON_SM)
+                    .w(material::SIZE)
                     .flex_none()
-                    .children(icon.map(|(name, color)| ui::icon(name, theme::ICON_SM, color))),
+                    .flex()
+                    .justify_center()
+                    .children(icon),
             )
             .child(
                 div()
@@ -216,7 +226,7 @@ mod tests {
                 + PADDING * 2.
                 + GUTTER
                 + GAP * 3.
-                + theme::ICON_SM
+                + material::SIZE
                 + SIZE_CELL_WIDTH
                 + hairline
         );

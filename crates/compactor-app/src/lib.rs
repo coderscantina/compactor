@@ -13,6 +13,7 @@ pub mod format;
 pub mod fs_ops;
 pub mod fuzzy;
 pub mod helper_client;
+pub mod material;
 pub mod picker;
 pub mod platform;
 pub mod prefs;
@@ -40,6 +41,7 @@ pub fn run(folders: Vec<PathBuf>) {
         .with_assets(theme::Assets)
         .run(move |cx| {
             theme::init(cx.window_appearance(), cx);
+            material::init(cx);
             prefs::init(cx);
             let (appearance, accent) = (prefs::get(cx).appearance, prefs::get(cx).accent);
             theme::set_appearance(appearance, cx);

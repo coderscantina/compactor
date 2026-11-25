@@ -15,6 +15,7 @@ use gpui::{
 use super::{LENS, MarkAllReclaimable, Overlay, key_hint, tilde};
 use crate::actions::{COLUMNS, MoveDown, MoveUp, OpenFolder, ToggleMark};
 use crate::format;
+use crate::material;
 use crate::scan_window::ScanWindow;
 use crate::theme::{self, Palette, RADIUS, ROW_HEIGHT, TEXT_SM};
 use crate::ui;
@@ -353,6 +354,7 @@ fn rows(
             let row = Row {
                 label: entry.rule_label().unwrap_or_default().to_owned(),
                 name: entry.name().to_string_lossy().into_owned(),
+                folder: entry.kind() == compactor_scan::Kind::Directory,
                 parent,
                 size,
                 share: if lens.total == 0 {
@@ -377,6 +379,7 @@ fn rows(
 struct Row {
     label: String,
     name: String,
+    folder: bool,
     parent: String,
     size: u64,
     /// The share of the lens total, 0 to 1.
@@ -387,7 +390,7 @@ struct Row {
 }
 
 impl Row {
-    /// One line as a column row: mark gutter, label, name, parent path and size, with the share
+    /// One line as a column row: mark gutter, label, icon, name, parent path and size, with the share
     /// of the lens total as a rule along the bottom edge. In a tight row the path gives way
     /// first, then the name.
     fn render(self, index: usize, palette: &Palette) -> gpui::Stateful<Div> {
@@ -429,6 +432,7 @@ impl Row {
                             .text_color(muted)
                             .child(self.label),
                     )
+                    .children(material::entry(&self.name, self.folder).render(palette))
                     .child(
                         div()
                             .min_w_0()

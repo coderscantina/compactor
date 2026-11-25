@@ -24,6 +24,7 @@ use super::overlay::{self, Kind, Overlay};
 use crate::actions::FindInScan;
 use crate::format;
 use crate::fuzzy::Matcher;
+use crate::material;
 use crate::theme::{self, Palette as Colors, ROW_HEIGHT, TEXT_SM};
 use crate::ui;
 
@@ -353,6 +354,9 @@ impl Find {
                         .map(|path| path.display().to_string())
                         .unwrap_or_default();
                     let selected = index == find.selected;
+                    let name = entry.name().to_string_lossy().into_owned();
+                    let icon =
+                        material::entry(&name, entry.kind() == compactor_scan::Kind::Directory);
                     let weak = entity.downgrade();
                     div()
                         .id(("result", index))
@@ -373,13 +377,14 @@ impl Find {
                                 this.jump_to_find_selection(window, cx);
                             });
                         })
-                        // One line: the name, then its folder, which gives way first.
+                        // One line: the icon, the name, then its folder, which gives way first.
+                        .children(icon.render(&colors))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(if selected { colors.strong } else { colors.text })
-                                .child(entry.name().to_string_lossy().into_owned()),
+                                .child(name),
                         )
                         .child(
                             div()

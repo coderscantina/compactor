@@ -23,6 +23,7 @@ Run the checks for the paths you changed. The toolchain is pinned in `rust-toolc
 
 - Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. The debug-only features get their own lint run: `cargo clippy -p compactor-app --all-targets --features control -- -D warnings` and `cargo clippy -p compactor-helper --all-targets --features test-trust -- -D warnings`
 - Helper trust: `crates/compactor-helper/tests/trust.sh` runs the helper as a per-user launchd job, no root, and boots it out afterwards. It needs a Developer ID identity in the keychain and takes about two minutes
+- File icons: `bun scripts/material-icons.ts` regenerates `crates/compactor-app/src/material/table.rs` and `crates/compactor-app/assets/material-icons/` from the Material Icon Theme checkout in `.sources/vscode-material-icon-theme` (clone it at the tag in `sources/manifest.json`). The build itself needs neither Bun nor the checkout
 - Fixtures: `scripts/fixtures.sh [correctness|capacity|all]` writes the test trees to `$COMPACTOR_FIXTURES`, default `$HOME/.cache/compactor-fixtures`. Tests that need them are `#[ignore]`d: run them with `COMPACTOR_FIXTURES=$HOME/.cache/compactor-fixtures cargo test -p compactor-scan -- --ignored`. After editing the generator, run `shellcheck scripts/fixtures.sh`
 
 Documentation names a command only after the code adds it.

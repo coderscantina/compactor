@@ -16,6 +16,7 @@ use super::ScanWindow;
 use super::navigation;
 use super::overlay::{self, Kind, Overlay};
 use crate::actions::GoToPath;
+use crate::material;
 use crate::theme::{Palette as Colors, TEXT_SM};
 
 /// Replaces a leading `~` with the home folder.
@@ -102,7 +103,14 @@ pub fn resolve(tree: &Tree, path: &Path) -> Result<EntryId, Miss> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Completion {
     pub text: String,
-    pub candidates: Vec<String>,
+    pub candidates: Vec<Candidate>,
+}
+
+/// A name the text could still become, with whether it is a folder for its icon.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub name: String,
+    pub folder: bool,
 }
 
 /// Completes the last part of `text` from the names in its folder. `None` when the folder isn't
@@ -155,7 +163,15 @@ pub fn complete(tree: &Tree, text: &str, home: &Path) -> Option<Completion> {
     Some(Completion {
         text: format!("{head}{completed}"),
         candidates: if names.len() > 1 {
-            names.into_iter().map(|(name, _)| name).collect()
+            names
+                .into_iter()
+                .map(|(name, id)| Candidate {
+                    folder: tree
+                        .entry(id)
+                        .is_some_and(|entry| entry.kind() == compactor_scan::Kind::Directory),
+                    name,
+                })
+                .collect()
         } else {
             Vec::new()
         },
@@ -174,7 +190,7 @@ const CANDIDATES: usize = 8;
 pub(super) struct GoTo {
     pub(super) input: Entity<InputState>,
     error: Option<String>,
-    candidates: Vec<String>,
+    candidates: Vec<Candidate>,
     _field: Subscription,
 }
 
@@ -189,7 +205,11 @@ impl GoTo {
             " overlay=goto text={:?} error={:?} candidates={}",
             overlay::text(&self.input, cx),
             self.error.as_deref().unwrap_or(""),
-            self.candidates.join(","),
+            self.candidates
+                .iter()
+                .map(|candidate| candidate.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
         )
     }
 
@@ -206,12 +226,16 @@ impl GoTo {
                 .py(px(6.))
                 .text_size(TEXT_SM)
                 .text_color(colors.muted)
-                .children(
-                    self.candidates
-                        .iter()
-                        .take(CANDIDATES)
-                        .map(|name| div().px(px(16.)).py(px(3.)).truncate().child(name.clone())),
-                )
+                .children(self.candidates.iter().take(CANDIDATES).map(|candidate| {
+                    div()
+                        .px(px(16.))
+                        .py(px(3.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(material::entry(&candidate.name, candidate.folder).render(colors))
+                        .child(div().min_w_0().truncate().child(candidate.name.clone()))
+                }))
                 .children((more > 0).then(|| {
                     div()
                         .px(px(16.))
@@ -406,11 +430,25 @@ mod tests {
             complete("~/Library/C"),
             Some(Completion {
                 text: "~/Library/C".into(),
-                candidates: vec!["Caches".into(), "Containers".into()],
+                candidates: vec![
+                    Candidate {
+                        name: "Caches".into(),
+                        folder: true
+                    },
+                    Candidate {
+                        name: "Containers".into(),
+                        folder: true
+                    },
+                ],
             })
         );
         assert_eq!(
-            complete("~/Library/Caches/").unwrap().candidates,
+            complete("~/Library/Caches/")
+                .unwrap()
+                .candidates
+                .iter()
+                .map(|candidate| candidate.name.as_str())
+                .collect::<Vec<_>>(),
             ["com.apple.x", "Homebrew"]
         );
         assert_eq!(

@@ -26,6 +26,7 @@ const fn hexa(rgb: u32, a: f32) -> Rgba {
 /// Colors by role. Surfaces closer to the viewer are lighter, in both appearances.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    pub mode: Mode,
     /// The window behind everything: title bar, strips, the bottom strip.
     pub frame: Rgba,
     /// The columns and the basket panel.
@@ -149,6 +150,7 @@ impl Palette {
         let accent = accent.colors(mode);
         match mode {
             Mode::Dark => Palette {
+                mode,
                 frame: hex(0x0c0d0f),
                 canvas: hex(0x131518),
                 raised: hex(0x1a1d21),
@@ -169,6 +171,7 @@ impl Palette {
                 danger_fill: hex(0xc8281e),
             },
             Mode::Light => Palette {
+                mode,
                 frame: hex(0xeceef1),
                 canvas: hex(0xf8f9fa),
                 raised: hex(0xffffff),
@@ -358,7 +361,6 @@ macro_rules! embedded {
 embedded!(
     "basket",
     "chevron-right",
-    "folder",
     "home",
     "info",
     "link",
