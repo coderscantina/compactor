@@ -201,9 +201,35 @@ static BUNDLED: LazyLock<bool> = LazyLock::new(|| {
             .is_file()
 });
 
+/// Why the helper can't be enabled from where the app runs.
+const MOVE_TO_APPLICATIONS: &str = "Move Compactor to the Applications folder to enable the helper";
+
+/// Whether the app's bundle is in the Applications folder, by its real path. A translocated
+/// copy, one on a disk image or in a build folder isn't, and none of them may register the
+/// helper: launchd would run as root whatever binary sits at that path later.
+static IN_APPLICATIONS: LazyLock<bool> = LazyLock::new(|| {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.parent()?.to_path_buf()))
+        .is_some_and(|bundle| in_applications(&bundle))
+});
+
+fn in_applications(bundle: &Path) -> bool {
+    let applications = Path::new("/Applications");
+    bundle.starts_with(applications)
+        && bundle != applications
+        && bundle
+            .extension()
+            .is_some_and(|extension| extension == "app")
+}
+
 /// Registers the helper with launchd. macOS then lists it in the login items, where the user
-/// approves it with an admin password.
+/// approves it with an admin password. Only from the Applications folder.
 fn register() -> Result<(), String> {
+    if !*IN_APPLICATIONS {
+        return Err(MOVE_TO_APPLICATIONS.into());
+    }
     call(|service| {
         // SAFETY: `registerAndReturnError:` returns a BOOL and fills the error on failure.
         unsafe { msg_send![service, registerAndReturnError: _] }
@@ -303,10 +329,12 @@ pub fn offer(window: &ScanWindow, palette: &Palette, cx: &mut Context<ScanWindow
     let (text, action) = if waiting {
         (
             "Approve the root helper in the login items.",
-            "Open Login Items",
+            Some("Open Login Items"),
         )
+    } else if !*IN_APPLICATIONS {
+        (MOVE_TO_APPLICATIONS, None)
     } else {
-        (text, "Enable the helper")
+        (text, Some("Enable the helper"))
     };
     Some(
         div()
@@ -328,22 +356,24 @@ pub fn offer(window: &ScanWindow, palette: &Palette, cx: &mut Context<ScanWindow
                     .text_color(palette.text)
                     .child(text),
             )
-            .child(
-                button("helper-enable", action)
-                    .bg(palette.raised)
-                    .border_1()
-                    .border_color(palette.hairline)
-                    .text_color(palette.strong)
-                    .hover(|style| style.bg(palette.selection))
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        cx.global_mut::<State>().offered = true;
-                        if waiting {
-                            open_login_items();
-                        } else {
-                            switch(true, cx);
-                        }
-                    }),
-            )
+            .when_some(action, |strip, action| {
+                strip.child(
+                    button("helper-enable", action)
+                        .bg(palette.raised)
+                        .border_1()
+                        .border_color(palette.hairline)
+                        .text_color(palette.strong)
+                        .hover(|style| style.bg(palette.selection))
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            cx.global_mut::<State>().offered = true;
+                            if waiting {
+                                open_login_items();
+                            } else {
+                                switch(true, cx);
+                            }
+                        }),
+                )
+            })
             .child(
                 button("helper-dismiss", "Don't show again")
                     .text_color(palette.muted)
@@ -384,7 +414,8 @@ fn section(palette: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = cx.global::<State>();
     let status = state.status;
     let on = matches!(status, Status::Enabled | Status::RequiresApproval);
-    let available = status != Status::NotFound;
+    // Switching it off always works; switching it on only from the Applications folder.
+    let available = status != Status::NotFound && (on || *IN_APPLICATIONS);
     let focused = state.focus.is_focused(window);
     let line: SharedString = match (&state.error, status) {
         (Some(error), _) => error.clone(),
@@ -399,6 +430,7 @@ fn section(palette: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
         }
         (None, Status::Enabled) => "Reads and removes what belongs to the system or others.".into(),
         (None, Status::RequiresApproval) => "Waiting for approval in the login items.".into(),
+        (None, Status::NotRegistered) if !*IN_APPLICATIONS => MOVE_TO_APPLICATIONS.into(),
         (None, Status::NotRegistered) => "Off. Turning it on asks for an admin password.".into(),
         (None, Status::NotFound) => "Not part of this build.".into(),
     };
@@ -488,4 +520,29 @@ fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .rounded(RADIUS)
         .font_weight(FontWeight::MEDIUM)
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_bundle_in_the_applications_folder_may_register() {
+        for bundle in [
+            "/Applications/Compactor.app",
+            "/Applications/Utilities/Compactor.app",
+        ] {
+            assert!(in_applications(Path::new(bundle)), "{bundle}");
+        }
+        for bundle in [
+            "/Applications",
+            "/Volumes/Compactor/Compactor.app",
+            "/private/var/folders/x/y/T/AppTranslocation/z/d/Compactor.app",
+            "/Users/me/Development/compactor/dist/Compactor.app",
+            "/ApplicationsX/Compactor.app",
+            "/Applications/Compactor",
+        ] {
+            assert!(!in_applications(Path::new(bundle)), "{bundle}");
+        }
+    }
 }
