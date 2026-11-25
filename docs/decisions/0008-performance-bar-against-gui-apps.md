@@ -1,6 +1,6 @@
 # 0008: the performance bar is the other GUI disk tools
 
-Status: Adopted by Mike on 2026-11-25. The figures under "Proposed figures" are Proposed.
+Status: Adopted by Mike on 2026-11-25. Figures adopted and the bar narrowed by Mike on 2026-11-25, see Amendment.
 
 ## Problem
 
@@ -23,6 +23,17 @@ Mike agreed on 2026-11-25 to confirm these after milestone 02 has measured:
 - At most 100 MB resident memory per million entries.
 - Navigation and scrolling at the display's refresh rate while a scan runs.
 - A release binary size budget, set once the first bundle exists.
+
+## Amendment, 2026-11-25
+
+After milestone 02 measured first rows in 0.2 to 22 ms and 52 to 71 MB per million entries, Mike adopted:
+
+- First rows on screen within 100 ms of starting a scan.
+- At most 100 MB resident memory per million entries.
+- Navigation and scrolling at the display's refresh rate while a scan runs.
+- At most 20 MB for the stripped app binary, per architecture slice of the universal bundle. The release profile uses fat LTO and keeps unwinding, so a panic on the scan thread stays survivable.
+
+The comparison with other apps is dropped. OmniDiskSweeper was timed in milestone 02 (about 4 times slower on the capacity tree); GrandPerspective and DaisyDisk are not run. The README publishes Compactor's own numbers only.
 
 ## Rejected alternatives
 

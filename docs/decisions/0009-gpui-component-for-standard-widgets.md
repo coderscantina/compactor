@@ -1,6 +1,6 @@
 # 0009: gpui-component for standard widgets
 
-Status: Adopted by Mike on 2026-11-25
+Status: Adopted by Mike on 2026-11-25, amended on 2026-11-25: the text input is our own
 
 ## Problem
 
@@ -15,6 +15,10 @@ The app needs text inputs (filter, go to path, palette), dialogs, switches and a
 ## Choice
 
 Use gpui-component for inputs, dialogs, switches, menus and the settings page, on the same pins as Shot Studio unless milestone 01 finds a newer pair that builds. The columns, bars and basket list stay custom elements on raw gpui.
+
+## Amendment, 2026-11-25
+
+gpui-component's input pulls in editor parts Compactor doesn't use (rope, LSP types, editor and textarea modes), about 2 to 3 MB of the binary by estimate, and no feature turns them off. Mike chose to replace it before 1.0 with an own single-line field on raw gpui: cursor, selection, word moves, copy, cut, paste, undo and IME input through gpui's input handler. It serves the picker, settings, go to path, find, the filter and the palette. Dialogs, switches and menus stay on gpui-component.
 
 ## Rejected alternatives
 

@@ -75,8 +75,7 @@ Treemap or sunburst views, saved scans and diffs between scans, live updates fro
 
 **Reference machine**: MacBook Pro, Apple M1 Pro, 10 cores, 32 GB, internal APFS SSD, macOS 27.
 
-- **Adopted**: a full scan is faster than OmniDiskSweeper, DaisyDisk and GrandPerspective on the same folder, measured on the reference machine. See [0008](decisions/0008-performance-bar-against-gui-apps.md).
-- **Proposed**: first rows on screen within 100 ms of starting a scan, at most 100 MB resident memory per million entries, and scrolling and navigation at the display's refresh rate while a scan runs. Mike confirms them once milestone 02 has measured.
+- **Adopted**: first rows on screen within 100 ms of starting a scan, at most 100 MB resident memory per million entries, scrolling and navigation at the display's refresh rate while a scan runs, and at most 20 MB for the stripped app binary per architecture slice. See [0008](decisions/0008-performance-bar-against-gui-apps.md).
 
 ## Release
 

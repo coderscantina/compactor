@@ -1,6 +1,6 @@
 # 0007: MIT, Compactor, a notarized DMG and a cask, an update notice
 
-Status: Adopted by Mike on 2026-11-25
+Status: Adopted by Mike on 2026-11-25, amended on 2026-11-25 for the 1.0 release
 
 ## Problem
 
@@ -33,6 +33,12 @@ Name, identifier, license and the release channel have to be fixed before the wo
 - CI signs and notarizes with the organisation secrets Shot Studio and Kessel already use.
 - A website and its domain are not decided.
 - Versions are calendar versions like Shot Studio's (`26.11.7` style), adopted by Mike on 2026-11-25.
+
+## Amendment, 2026-11-25
+
+- 1.0 is signed and notarized on Mike's Mac with `scripts/bundle.sh`, the notary credentials from a `notarytool` keychain profile. The CI release workflow comes after 1.0.
+- The tap is `coderscantina/homebrew-tap`, shared by every coderscantina product (`brew install coderscantina/tap/compactor`). Version and sha256 are updated by hand after each release for now.
+- The homepage for 1.0 is the GitHub repository. The update check is on by default and has a switch in settings.
 
 ## Affected contracts
 

@@ -74,7 +74,7 @@ One map, shown in the command palette, the keys card and, for the keys that act 
 | Cmd+Shift+Right | Widen the focused column by 24 px |
 | Cmd+Shift+Left | Narrow the focused column by 24 px |
 | ? | Keys card: every key of this map |
-| Esc | Close the topmost thing: keys card, palette or dialog, then filter, then lens |
+| Esc | Close the topmost thing: keys card, palette or dialog, then lens, then filter (the lens hides the filtered columns) |
 
 Mike adopted the whole map on 2026-11-25. The column keys and `?` were added with the scan window's redesign on 2026-11-25. Single letters and `?` act only while a column or the basket has focus, never in a text field. On a US layout macOS reports Shift+/ to gpui as the key `?` without Shift, so `?` is the binding. The lens covers the columns, so while it is open Esc closes it before a filter of the column under it.
 

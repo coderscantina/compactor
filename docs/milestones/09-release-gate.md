@@ -21,6 +21,14 @@ Requires 01 to 08. Core owns `scripts/`, `packaging/`, `.github/workflows/`, `re
 9. The full pass on the reference machine: the benchmark against the adopted and confirmed [targets](../technical-briefing.md#targets), binary and DMG size, memory during a scan of the real home folder, and every milestone's acceptance criteria once more on the release build.
 10. A walk through the whole app with the keyboard only, in dark and light.
 
+## Amended for 1.0 by Mike on 2026-11-25
+
+- Signing and notarizing run on Mike's Mac through `scripts/bundle.sh` with a `notarytool` keychain profile. The CI release workflow comes after 1.0.
+- The benchmark compares against the adopted targets only, no other apps.
+- The tap is the shared `coderscantina/homebrew-tap`, which also carries druck, pr0be and a Shot Studio cask stub.
+- The DMG check runs on a second Apple Silicon Mac, Intel through Rosetta. The hands-on pass with a physical trackpad and keyboard is skipped for 1.0. The keyboard walk runs through the control channel.
+- The icon is an abstract compression mark; options go to Mike to rate.
+
 ## Acceptance criteria
 
 - A DMG downloaded on another Mac opens without a Gatekeeper warning, on Apple Silicon and on Intel or under Rosetta.

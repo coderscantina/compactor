@@ -1,6 +1,6 @@
 # 0010: ask for an admin password before the helper deletes
 
-Status: Proposed
+Status: Adopted by Mike on 2026-11-25, built before 1.0
 
 ## Problem
 
@@ -16,8 +16,6 @@ Plain `sudo` and Finder ask for the password for the same act. Compactor shouldn
 - No entitlement or sandbox change. The app and helper stay hardened, without entitlements.
 
 ## Choice
-
-Recommended, not built:
 
 - The helper adds a custom right, `com.coderscantina.compactor.delete`, to the authorization database with `AuthorizationRightSet` the first time it runs as root. Its rule is `authenticate-admin`, not shared and with no timeout, so every Apply asks again.
 - Before an Apply that holds helper items, the app calls `AuthorizationCreate` and `AuthorizationCopyRights` for that right with `kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights`. macOS shows its own password or Touch ID sheet. The app turns the result into an `AuthorizationExternalForm` and sends it with the delete request.
