@@ -133,8 +133,8 @@ build_rules() {
   cat > ../.rules-expected <<'EOF'
 rust/target	Rust build output
 node/node_modules	Node modules
-py/__pycache__	Python caches
-py/.venv	Python caches
+py/__pycache__	Python bytecode cache
+py/.venv	Python virtual environment
 php/vendor	Composer vendor
 EOF
 }

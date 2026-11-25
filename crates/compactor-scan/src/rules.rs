@@ -2,7 +2,8 @@
 //! directory. See `docs/contracts/rules.md`.
 //!
 //! The caller's rule: once [`RuleSet::matches`] returns a rule for a directory, the scan does not
-//! descend into it looking for more matches. The matcher itself is stateless and does not enforce it.
+//! look for more matches inside it. The matcher itself is stateless and does not enforce it. The
+//! walker in `walk.rs` is that caller.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,8 +60,8 @@ pub struct RuleSet {
 struct Candidate {
     id: RuleId,
     sibling: Option<Box<str>>,
-    /// Set for `~/` rules: the one absolute path that matches.
-    path: Option<PathBuf>,
+    /// Set for `~/` rules: the parent of the one absolute path that matches. The name is the key.
+    parent: Option<PathBuf>,
 }
 
 /// A rule as parsed, before it gets an id.
@@ -114,26 +115,28 @@ impl RuleSet {
             let sibling = rule.sibling.as_deref().map(Box::from);
             if let Some(rest) = rule.pattern.strip_prefix("~/") {
                 let path = home.join(rest);
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                let (Some(name), Some(parent)) =
+                    (path.file_name().and_then(|n| n.to_str()), path.parent())
+                else {
                     continue;
                 };
                 set.by_name.entry(name.into()).or_default().push(Candidate {
                     id: rule.id,
                     sibling,
-                    path: Some(path),
+                    parent: Some(parent.to_owned()),
                 });
             } else if is_glob(&rule.pattern) {
                 let candidate = Candidate {
                     id: rule.id,
                     sibling,
-                    path: None,
+                    parent: None,
                 };
                 set.globs.push((rule.pattern.as_str().into(), candidate));
             } else {
                 let candidate = Candidate {
                     id: rule.id,
                     sibling,
-                    path: None,
+                    parent: None,
                 };
                 set.by_name
                     .entry(rule.pattern.as_str().into())
@@ -149,13 +152,21 @@ impl RuleSet {
         &self.rules
     }
 
-    pub fn label(&self, id: RuleId) -> &str {
-        &self.rules[usize::from(id.0.get()) - 1].label
+    /// The rule with this id. `None` for an id of another set, such as a tag from before the
+    /// rules file changed.
+    pub fn rule(&self, id: RuleId) -> Option<&Rule> {
+        self.rules.get(usize::from(id.0.get()) - 1)
     }
 
-    /// The rule that marks the directory `name` at `path` as reclaimable, if any.
+    pub fn label(&self, id: RuleId) -> Option<&str> {
+        self.rule(id).map(|rule| rule.label.as_str())
+    }
+
+    /// The rule that marks the directory `name` in the directory `parent` as reclaimable, if any.
     ///
-    /// - `name` is the directory's own name and `path` its absolute path.
+    /// - `name` is the directory's own name and `parent` the absolute path of the directory that
+    ///   holds it. The caller doesn't build the directory's own path: a `~/` rule compares the
+    ///   parent only after its name matched.
     /// - `has_sibling` answers whether the parent holds an entry of that name. It is called only
     ///   for a rule that needs a sibling and whose name already matched, so most directories
     ///   never touch it.
@@ -166,11 +177,11 @@ impl RuleSet {
     pub fn matches(
         &self,
         name: &str,
-        path: &Path,
+        parent: &Path,
         has_sibling: impl Fn(&str) -> bool,
     ) -> Option<RuleId> {
         let fits = |c: &Candidate| {
-            c.path.as_deref().is_none_or(|p| p == path)
+            c.parent.as_deref().is_none_or(|p| p == parent)
                 && c.sibling.as_deref().is_none_or(&has_sibling)
         };
         if let Some(found) = self

@@ -1,23 +1,27 @@
 //! Scan benchmark. Prints totals and timings, never file names.
 //!
 //! ```sh
-//! cargo run --release -p compactor-scan --example bench -- <path> [--runs N] [--cancel-ms N]
+//! cargo run --release -p compactor-scan --example bench -- <path> [--runs N] [--cancel-ms N] [--rules]
 //! ```
+//!
+//! `--rules` matches the built-in reclaimable rules during the scan and prints the match count and
+//! total.
 //!
 //! Each run is a fresh scan in this process. `--cancel-ms` cancels each run after that many
 //! milliseconds and reports how long the cancel took and how many threads were left.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use compactor_scan::{Event, Outcome, Scan, ScanOptions};
+use compactor_scan::{Event, Outcome, RuleSet, Scan, ScanOptions};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut path = None;
     let mut runs = 1;
     let mut cancel_after = None;
+    let mut rules = None;
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|n| n.parse::<u64>().ok());
         match arg.as_str() {
@@ -25,10 +29,11 @@ fn main() {
             "--cancel-ms" => {
                 cancel_after = Some(Duration::from_millis(number().expect("--cancel-ms N")))
             }
+            "--rules" => rules = Some(Arc::new(RuleSet::builtin())),
             _ => path = Some(PathBuf::from(arg)),
         }
     }
-    let path = path.expect("usage: bench <path> [--runs N] [--cancel-ms N]");
+    let path = path.expect("usage: bench <path> [--runs N] [--cancel-ms N] [--rules]");
     let baseline = footprint().0;
     let heap_baseline = heap();
     println!(
@@ -39,7 +44,11 @@ fn main() {
     for run in 1..=runs {
         let (sender, events) = mpsc::channel();
         let started = Instant::now();
-        let (scan, job) = Scan::start(&path, ScanOptions::default(), move |event| {
+        let options = ScanOptions {
+            rules: rules.clone(),
+            ..ScanOptions::default()
+        };
+        let (scan, job) = Scan::start(&path, options, move |event| {
             let _ = sender.send((Instant::now(), event));
         })
         .expect("the path is a readable directory");
@@ -94,6 +103,13 @@ fn main() {
             totals.logical,
             tree.blocked_count(),
         );
+        if rules.is_some() {
+            println!(
+                "  {} reclaimable, disk {} bytes",
+                tree.reclaimable().count(),
+                tree.reclaimable_total().disk,
+            );
+        }
         if let Some(volume) = tree.volume() {
             println!(
                 "  volume used {}, free {}, purgeable {:?}, not accounted for {:?}",

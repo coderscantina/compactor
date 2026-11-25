@@ -8,6 +8,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::rules::RuleSet;
 use crate::source::DirSource;
 use crate::tree::{EntryId, Tree};
 use crate::walk;
@@ -19,6 +20,9 @@ pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(16);
 pub struct ScanOptions {
     /// Lists directories the scanner can't read itself. Without it they are marked blocked.
     pub blocked_dirs: Option<Arc<dyn DirSource>>,
+    /// Tags the directories these rules match, see `docs/contracts/rules.md`. Without it nothing
+    /// is tagged. [`Scan::set_rules`] changes it for later jobs.
+    pub rules: Option<Arc<RuleSet>>,
 }
 
 /// One scan or rescan. Jobs run one at a time in the order they were started.
@@ -44,6 +48,7 @@ struct Job {
     id: JobId,
     target: EntryId,
     epoch: u64,
+    rules: Option<Arc<RuleSet>>,
 }
 
 /// A scan of one root: the tree and the background threads that fill it.
@@ -61,6 +66,7 @@ pub struct Scan {
     epoch: Arc<AtomicU64>,
     next_job: u64,
     worker: Option<JoinHandle<()>>,
+    rules: Option<Arc<RuleSet>>,
 }
 
 impl Scan {
@@ -77,6 +83,7 @@ impl Scan {
             return Err(io::ErrorKind::NotADirectory.into());
         }
         let dev = std::os::unix::fs::MetadataExt::dev(&metadata);
+        let rules = options.rules.clone();
         // The root job reads the volume figures beside the walk.
         let tree = Arc::new(RwLock::new(Tree::new(root.as_os_str(), dev, None)));
         let epoch = Arc::new(AtomicU64::new(0));
@@ -93,6 +100,10 @@ impl Scan {
                             Outcome::Cancelled
                         } else {
                             let mut progress = || on_event(Event::Progress { job: job.id });
+                            let options = ScanOptions {
+                                rules: job.rules,
+                                ..options.clone()
+                            };
                             walk::rescan(&tree, job.target, &options, &cancelled, &mut progress)
                         };
                         // In place and in microseconds: realloc gives back the tail.
@@ -110,6 +121,7 @@ impl Scan {
             epoch,
             next_job: 0,
             worker: Some(worker),
+            rules,
         };
         let root = scan.read().root();
         let job = scan.rescan(root);
@@ -125,12 +137,19 @@ impl Scan {
             id,
             target,
             epoch: self.epoch.load(Ordering::Relaxed),
+            rules: self.rules.clone(),
         };
         if let Some(jobs) = &self.jobs {
             // The worker only stops after the sender is dropped.
             jobs.send(job).expect("the scan thread runs");
         }
         id
+    }
+
+    /// The rules for the jobs started from now on, such as the rules file read again before a
+    /// rescan. Tags outside a rescanned subtree keep the ids of the rules they were matched with.
+    pub fn set_rules(&mut self, rules: Option<Arc<RuleSet>>) {
+        self.rules = rules;
     }
 
     /// Cancels the running job and every queued one. Each still gets its [`Event::Done`].

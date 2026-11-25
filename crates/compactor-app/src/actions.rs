@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
+use crate::reclaimable::{LENS, MarkAllReclaimable, OpenRulesFile, ShowBuiltinRules};
+
 actions!(
     compactor,
     [
@@ -290,13 +292,12 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Copy a summary of the column",
         hint: None,
     },
-    // milestone 05
     Binding {
         action: new::<ReclaimableLens>,
         keys: &["cmd-l"],
         context: Some(WINDOW),
         label: "Reclaimable lens",
-        hint: None,
+        hint: hint("⌘L", "Reclaimable", When::Always),
     },
     // milestone 07: closes the palette or dialog, then the filter, then the lens
     Binding {
@@ -339,6 +340,27 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["cmd-,"],
         context: None,
         label: "Settings",
+        hint: None,
+    },
+    Binding {
+        action: new::<MarkAllReclaimable>,
+        keys: &["cmd-a"],
+        context: Some(LENS),
+        label: "Mark everything in the lens",
+        hint: None,
+    },
+    Binding {
+        action: new::<ShowBuiltinRules>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Show built-in rules",
+        hint: None,
+    },
+    Binding {
+        action: new::<OpenRulesFile>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Open rules file",
         hint: None,
     },
 ];
@@ -399,7 +421,10 @@ mod tests {
     #[test]
     fn footer_hints_follow_the_selection() {
         let labels = |selection| hints(selection).map(|hint| hint.label).collect::<Vec<_>>();
-        assert_eq!(labels(Selection::default()), ["Move", "Size mode"]);
+        assert_eq!(
+            labels(Selection::default()),
+            ["Move", "Size mode", "Reclaimable"]
+        );
         let nested_folder = Selection {
             folder: true,
             nested: true,
@@ -408,7 +433,15 @@ mod tests {
         };
         assert_eq!(
             labels(nested_folder),
-            ["Move", "Open", "Back", "Mark", "Rescan", "Size mode"]
+            [
+                "Move",
+                "Open",
+                "Back",
+                "Mark",
+                "Rescan",
+                "Size mode",
+                "Reclaimable"
+            ]
         );
         let filled = Selection {
             entry: true,
@@ -417,7 +450,15 @@ mod tests {
         };
         assert_eq!(
             labels(filled),
-            ["Move", "Mark", "Rescan", "Size mode", "Basket", "Review"]
+            [
+                "Move",
+                "Mark",
+                "Rescan",
+                "Size mode",
+                "Basket",
+                "Review",
+                "Reclaimable"
+            ]
         );
     }
 }

@@ -12,6 +12,7 @@ pub mod fs_ops;
 pub mod picker;
 pub mod platform;
 pub mod prefs;
+pub mod reclaimable;
 pub mod scan_window;
 pub mod settings;
 pub mod theme;

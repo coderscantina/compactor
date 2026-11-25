@@ -10,8 +10,9 @@
 //!   [`ScanWindow::selection_path`], [`ScanWindow::navigator`], [`ScanWindow::navigate_to`];
 //! - sizes: [`ScanWindow::size_mode`], [`ScanWindow::set_size_mode`];
 //! - rows: [`ScanWindow::add_decorator`] marks rows without editing the row element;
-//! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right and
-//!   [`ScanWindow::basket`] reads it;
+//! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right,
+//!   [`ScanWindow::basket`] reads it, and [`ScanWindow::set_lens_marker`] lets the reclaimable
+//!   lens mark into it;
 //! - focus: [`ScanWindow::columns_focus`].
 //!
 //! Scan events arrive from the scanner's thread through a channel and only mark the window
@@ -37,11 +38,12 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Styled,
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, div, point, px, size,
+    WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::Root;
 
 use crate::actions::{self, *};
+use crate::reclaimable::{self, Reclaimable};
 use crate::theme::{self, BASKET_WIDTH, COLUMN_WIDTH, ROW_HEIGHT};
 use basket_slot::BasketSlot;
 pub use navigation::{Navigator, Row};
@@ -53,7 +55,12 @@ const RESORT_INTERVAL: Duration = Duration::from_millis(500);
 /// Starts a scan of `path` and opens its window.
 pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
     let (sender, events) = async_channel::unbounded();
-    let (scan, job) = Scan::start(path, ScanOptions::default(), move |event| {
+    let reclaimable = Reclaimable::load();
+    let options = ScanOptions {
+        rules: Some(reclaimable.rules()),
+        ..ScanOptions::default()
+    };
+    let (scan, job) = Scan::start(path, options, move |event| {
         // The window may already be closed; then nobody listens.
         let _ = sender.try_send(event);
     })?;
@@ -73,7 +80,7 @@ pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
             ..Default::default()
         },
         |window, cx| {
-            let view = cx.new(|cx| ScanWindow::new(scan, job, events, window, cx));
+            let view = cx.new(|cx| ScanWindow::new(scan, job, events, reclaimable, window, cx));
             crate::basket::attach(&view, window, cx);
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -117,6 +124,7 @@ pub struct ScanWindow {
     decorators: Vec<Decorator>,
     basket: BasketSlot,
     detail: path_bar::Detail,
+    pub(crate) reclaimable: Reclaimable,
     _events: Task<()>,
     _appearance: Subscription,
 }
@@ -126,6 +134,7 @@ impl ScanWindow {
         scan: Scan,
         job: JobId,
         events: async_channel::Receiver<Event>,
+        reclaimable: Reclaimable,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -165,9 +174,10 @@ impl ScanWindow {
             columns_scroll: ScrollHandle::new(),
             strip: None,
             focus,
-            decorators: Vec::new(),
+            decorators: vec![Rc::new(reclaimable::tag)],
             basket: BasketSlot::default(),
             detail: path_bar::Detail::default(),
+            reclaimable,
             _events: pump,
             _appearance: appearance,
         };
@@ -260,6 +270,7 @@ impl ScanWindow {
             self.navigator.hold_place(&tree);
             tree.root()
         };
+        self.reclaimable.reload(&mut self.scan);
         let job = self.scan.rescan(id);
         self.jobs.insert(job, id);
         if id == root {
@@ -503,7 +514,7 @@ impl Render for ScanWindow {
         path_bar::request(self, cx);
         let palette = theme::palette(cx);
         let entity = cx.entity();
-        let (header, path_bar, selection) = {
+        let (header, path_bar, mut selection) = {
             let tree = self.scan.read();
             (
                 header::render(self, &tree, &palette),
@@ -511,6 +522,11 @@ impl Render for ScanWindow {
                 self.footer_selection(&tree, cx),
             )
         };
+        let overlay = reclaimable::overlay(self, &palette, cx);
+        if overlay.is_some() {
+            // The column hints don't apply over the lens, which shows its own keys.
+            selection = actions::Selection::default();
+        }
 
         div()
             .size_full()
@@ -525,8 +541,9 @@ impl Render for ScanWindow {
             .on_action(cx.listener(Self::rescan_all))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::review_basket))
-            // milestone 05
-            .on_action(|_: &ReclaimableLens, _, _| {})
+            .on_action(cx.listener(Self::toggle_lens))
+            .on_action(cx.listener(Self::show_rules))
+            .on_action(cx.listener(Self::open_rules_file))
             // milestone 07
             .on_action(|_: &CommandPalette, _, _| {})
             .on_action(|_: &FindInScan, _, _| {})
@@ -539,6 +556,7 @@ impl Render for ScanWindow {
             .on_action(|_: &Dismiss, _, _| {})
             .child(header)
             .children(crate::access_hint::render(self, &palette, cx))
+            .children(reclaimable::error_strip(self, &palette, cx))
             .child(
                 div()
                     .flex_1()
@@ -547,20 +565,23 @@ impl Render for ScanWindow {
                     .bg(palette.canvas)
                     .border_y_1()
                     .border_color(palette.hairline)
-                    .child(
-                        columns::render(self, entity, &palette)
-                            .key_context(COLUMNS)
-                            .track_focus(&self.focus)
-                            .on_action(cx.listener(Self::move_up))
-                            .on_action(cx.listener(Self::move_down))
-                            .on_action(cx.listener(Self::open_folder))
-                            .on_action(cx.listener(Self::back_to_parent))
-                            .on_action(cx.listener(Self::rescan_selected))
-                            .on_action(cx.listener(Self::toggle_mark))
-                            .on_action(cx.listener(Self::focus_basket))
-                            // milestone 07
-                            .on_action(|_: &FilterColumn, _, _| {}),
-                    )
+                    .children(overlay)
+                    .when(!self.overlay_open(), |area| {
+                        area.child(
+                            columns::render(self, entity, &palette)
+                                .key_context(COLUMNS)
+                                .track_focus(&self.focus)
+                                .on_action(cx.listener(Self::move_up))
+                                .on_action(cx.listener(Self::move_down))
+                                .on_action(cx.listener(Self::open_folder))
+                                .on_action(cx.listener(Self::back_to_parent))
+                                .on_action(cx.listener(Self::rescan_selected))
+                                .on_action(cx.listener(Self::toggle_mark))
+                                .on_action(cx.listener(Self::focus_basket))
+                                // milestone 07
+                                .on_action(|_: &FilterColumn, _, _| {}),
+                        )
+                    })
                     .child(self.basket.render(&palette)),
             )
             .child(path_bar)

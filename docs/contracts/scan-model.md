@@ -40,7 +40,7 @@ The scanner sends results in batches while it runs. A directory's totals grow as
 
 - Rescanning a directory replaces its subtree and updates the totals of every ancestor.
 - Rescanning a file re-reads that one entry.
-- Rescanning the root is a full scan in the same window.
+- Rescanning the root is a full scan in the same window. It starts the tree over: the root keeps its id, every other entry gets a new one, and the old ids resolve to nothing. Memory stays at one tree.
 - Hard link accounting stays correct across a subtree rescan: links seen outside the subtree keep their first path.
 - A rescan of a path that no longer exists removes the entry.
 

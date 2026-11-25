@@ -10,7 +10,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | 02 | [Scanner](02-scanner.md) | 01 | Core | Complete, merged into `milestone/v1`. Competitor comparison stopped at Mike's request after OmniDiskSweeper was timed ([evidence](../evidence/m02-scanner.md)) |
 | 03 | [Scan window](03-scan-window.md) | 01, 02 | App | Complete, waiting for Mike to rate the window, the design round was skipped ([evidence](../evidence/m03-scan-window.md)) |
 | 04 | [Basket](04-basket.md) | 03 | App, Platform | Complete, the Trash finding waits for Mike ([evidence](../evidence/m04-basket.md)) |
-| 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | Planned |
+| 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | In progress: marking from the lens into the basket is wired at integration ([evidence](../evidence/m05-reclaimable-rules.md)) |
 | 06 | [Picker, preferences and appearance](06-picker-preferences-and-appearance.md) | 03 | App, Platform | In progress: criteria met on the task branch, a real drag and drop and the binary size cost of the text field wait ([evidence](../evidence/m06-picker-preferences-and-appearance.md)) |
 | 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Planned |
 | 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | Planned |
