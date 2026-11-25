@@ -161,6 +161,30 @@ pub fn is_mount_point(dir: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(buf[1] & (libc::DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER) != 0)
 }
 
+/// The soft descriptor limit a delete raises the process to, capped by the hard limit. The walk
+/// holds one descriptor per level, and launchd's default of 256 stops near 250 levels.
+const FD_LIMIT: libc::rlim_t = 10_240;
+
+/// Raises the soft limit on open descriptors to [`FD_LIMIT`] or the hard limit, whichever is
+/// lower. Never lowers it.
+pub fn raise_fd_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: room for one rlimit.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    let wanted = FD_LIMIT.min(limit.rlim_max);
+    if limit.rlim_cur < wanted {
+        limit.rlim_cur = wanted;
+        // SAFETY: a valid rlimit. A failure leaves the old limit, and a deep walk reports
+        // EMFILE.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    }
+}
+
 /// What a removal did: how many entries went and the first failure, if any.
 #[derive(Debug, Default)]
 pub struct Removal {
@@ -208,7 +232,8 @@ fn stopped() -> Failure {
 
 /// Removes the directory `name` in `parent`, which must still be `expected`, and everything in
 /// it that is on its volume. Goes on past failures and reports the first. Stops between
-/// entries once `cancel` is set. An entry that is already gone counts as removed.
+/// entries once `cancel` is set. An entry that is already gone counts as removed. Holds one
+/// descriptor per level: call [`raise_fd_limit`] first for deep trees.
 pub fn remove_dir(
     parent: &OwnedFd,
     name: &OsStr,

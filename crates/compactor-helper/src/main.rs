@@ -44,6 +44,8 @@ fn main() -> ExitCode {
         },
         _ => return usage(),
     };
+    // A delete walk holds one descriptor per level of the tree.
+    walk::raise_fd_limit();
     touch();
     std::thread::spawn(exit_when_idle);
     let listener = Connection::mach_service(&service, MACH_SERVICE_LISTENER);

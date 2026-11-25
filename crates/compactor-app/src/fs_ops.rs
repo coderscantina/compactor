@@ -112,6 +112,8 @@ pub fn delete(path: &Path, cancel: &AtomicBool) -> Result<(), Incomplete> {
             partial: false,
         });
     }
+    // The walk holds one descriptor per level of the folder.
+    walk::raise_fd_limit();
     let parts = walk::components(path).map_err(|failure| incomplete(failure, 0))?;
     let Some((name, parents)) = parts.split_last() else {
         return Err(incomplete(
@@ -229,6 +231,31 @@ mod tests {
         assert!(!target.join("loose").exists());
         assert!(target.join("locked/file").exists());
         std::fs::set_permissions(target.join("locked"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_default_descriptor_limit_goes() {
+        let (_dir, root) = temp();
+        let target = root.join("deep");
+        let mut deepest = target.clone();
+        for _ in 0..400 {
+            deepest.push("d");
+        }
+        std::fs::create_dir_all(&deepest).unwrap();
+        std::fs::write(deepest.join("file"), b"x").unwrap();
+        // launchd's default soft limit, which stops a walk near 250 levels.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: room for one rlimit, then a valid one.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = 256;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        delete(&target, &AtomicBool::new(false)).unwrap();
+        assert!(!target.exists());
     }
 
     #[test]
