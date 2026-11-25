@@ -105,6 +105,43 @@ fn hard_links_count_once_and_columns_add_up() {
 }
 
 #[test]
+fn every_batch_leaves_the_tree_consistent() {
+    let dir = tempfile::tempdir().unwrap();
+    for top in 0..8 {
+        for sub in 0..40 {
+            for file in 0..5 {
+                write(
+                    &dir.path().join(format!("t{top}/d{sub}/f{file}")),
+                    100 * file + top,
+                );
+            }
+        }
+    }
+    let (sender, events) = mpsc::channel();
+    let (scan, job) = Scan::start(dir.path(), ScanOptions::default(), move |event| {
+        let _ = sender.send(event);
+    })
+    .unwrap();
+    let mut checked = 0;
+    loop {
+        match events.recv().unwrap() {
+            Event::Progress { .. } => {
+                assert_consistent(&scan.read());
+                checked += 1;
+            }
+            Event::Done { job: done, .. } if done == job => break,
+            Event::Done { .. } => {}
+        }
+    }
+    assert!(checked > 0);
+    assert_consistent(&scan.read());
+    assert_eq!(
+        scan.read().entry(scan.read().root()).unwrap().items(),
+        8 + 8 * 40 + 8 * 40 * 5
+    );
+}
+
+#[test]
 fn remove_after_delete_matches_a_fresh_scan() {
     let dir = tempfile::tempdir().unwrap();
     write(&dir.path().join("keep/a"), 5_000);
