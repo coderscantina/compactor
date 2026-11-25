@@ -18,8 +18,8 @@ use crate::scan::{Outcome, PROGRESS_INTERVAL, ScanOptions, read, write};
 use crate::tree::{EntryId, Kind, State, Tree};
 use crate::volume::Volume;
 
-/// Directory readers per job. On the reference machine 8 read a home folder 3.7 times faster than
-/// 1, and 12, 16 or 24 were no faster.
+/// Directory readers per job. On the reference machine 8 read a home folder 4 to 5 times faster
+/// than 1, and 12, 16 or 24 were no faster.
 const MAX_WORKERS: usize = 8;
 /// A directory with more entries than this is inserted in chunks, so its rows appear while it
 /// is read.
