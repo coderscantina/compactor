@@ -156,9 +156,10 @@ fn service() -> Option<Retained<AnyObject>> {
     unsafe { msg_send![class, daemonServiceWithPlistName: &*name] }
 }
 
-/// The helper's registration status.
+/// The helper's registration status. `SMAppService` also says "not found" for a helper that
+/// was never registered, so whether the bundle holds the helper decides that case.
 pub fn status() -> Status {
-    autoreleasepool(|_| {
+    let status = autoreleasepool(|_| {
         let Some(service) = service() else {
             return Status::NotFound;
         };
@@ -170,8 +171,28 @@ pub fn status() -> Status {
             2 => Status::RequiresApproval,
             _ => Status::NotFound,
         }
-    })
+    });
+    match status {
+        Status::NotFound if *BUNDLED => Status::NotRegistered,
+        Status::NotRegistered | Status::NotFound if !*BUNDLED => Status::NotFound,
+        status => status,
+    }
 }
+
+/// Whether the app runs from a bundle that holds the helper and its launchd plist.
+static BUNDLED: LazyLock<bool> = LazyLock::new(|| {
+    let Some(contents) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
+    else {
+        return false;
+    };
+    contents.join("MacOS/compactor-helper").is_file()
+        && contents
+            .join("Library/LaunchDaemons")
+            .join(compactor_helper::PLIST)
+            .is_file()
+});
 
 /// Registers the helper with launchd. macOS then lists it in the login items, where the user
 /// approves it with an admin password.
@@ -265,15 +286,15 @@ pub fn offer(window: &ScanWindow, palette: &Palette, cx: &mut Context<ScanWindow
         !window.is_scanning() && *FULL_DISK_ACCESS && window.scan().read().blocked_count() > 0;
     let entity = cx.entity_id();
     let text = if needs_helper(window, entity, cx) {
-        "Some marked items belong to the system or other users. The helper can remove them."
+        "Only the root helper can remove some marked items."
     } else if blocked {
-        "Some folders belong to the system or other users. The helper can read them."
+        "Only the root helper can read some blocked folders."
     } else {
         return None;
     };
     let (text, action) = if waiting {
         (
-            "Approve Compactor's helper in the login items.",
+            "Approve the root helper in the login items.",
             "Open Login Items",
         )
     } else {
