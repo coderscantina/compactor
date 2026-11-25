@@ -11,9 +11,15 @@ use crate::source::RawEntry;
 use crate::volume::Volume;
 
 /// A handle to one entry of a [`Tree`]. Ids of removed entries are never reused, so a stale id
-/// resolves to `None` instead of to another entry.
+/// resolves to `None` instead of to another entry. The root keeps its id for the life of the tree.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct EntryId(u32);
+pub struct EntryId {
+    /// The node's place in the arena.
+    index: u32,
+    /// The arena generation the id was handed out in. A root rescan empties the arena and starts
+    /// the next one, so the ids of the old entries stop resolving. Zero for the root.
+    generation: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -118,6 +124,8 @@ pub struct Tree {
     volume: Option<Volume>,
     /// The root is the volume's mount point, symlinks resolved.
     volume_root: bool,
+    /// The generation of the ids handed out since the last root rescan.
+    generation: u32,
 }
 
 /// A read-only view of one entry.
@@ -129,7 +137,7 @@ pub struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     fn node(&self) -> &'a Node {
-        &self.tree.nodes[self.id.0 as usize]
+        &self.tree.nodes[self.id.index as usize]
     }
 
     pub fn id(&self) -> EntryId {
@@ -171,7 +179,7 @@ impl<'a> Entry<'a> {
     /// `None` for the root.
     pub fn parent(&self) -> Option<EntryId> {
         let parent = self.node().parent;
-        (parent != NONE).then_some(EntryId(parent))
+        (parent != NONE).then_some(self.tree.id_at(parent))
     }
 }
 
@@ -187,19 +195,31 @@ impl Tree {
             root_dev,
             volume,
             volume_root: false,
+            generation: 1,
         };
         tree.push_node(root.as_bytes(), Kind::Directory, State::Ok, NONE);
         tree
     }
 
     pub fn root(&self) -> EntryId {
-        EntryId(0)
+        self.id_at(0)
     }
 
     /// The entry, or `None` once it was removed.
     pub fn entry(&self, id: EntryId) -> Option<Entry<'_>> {
-        let node = self.nodes.get(id.0 as usize)?;
+        if id != self.id_at(id.index) {
+            return None;
+        }
+        let node = self.nodes.get(id.index as usize)?;
         (!node.removed).then_some(Entry { tree: self, id })
+    }
+
+    /// The id of the node at `index` in the current generation.
+    fn id_at(&self, index: u32) -> EntryId {
+        EntryId {
+            index,
+            generation: if index == 0 { 0 } else { self.generation },
+        }
     }
 
     /// The root's sizes, the scan's totals.
@@ -236,9 +256,9 @@ impl Tree {
         let first = self
             .entry(id)
             .map_or(NONE, |entry| entry.node().first_child);
-        std::iter::successors((first != NONE).then_some(EntryId(first)), |child| {
-            let next = self.nodes[child.0 as usize].next_sibling;
-            (next != NONE).then_some(EntryId(next))
+        std::iter::successors((first != NONE).then_some(self.id_at(first)), |child| {
+            let next = self.nodes[child.index as usize].next_sibling;
+            (next != NONE).then_some(self.id_at(next))
         })
     }
 
@@ -276,7 +296,7 @@ impl Tree {
     /// Sets or clears the rule tag of an entry.
     pub fn set_rule(&mut self, id: EntryId, rule: Option<RuleId>) {
         if self.entry(id).is_some() {
-            self.nodes[id.0 as usize].rule = rule;
+            self.nodes[id.index as usize].rule = rule;
         }
     }
 
@@ -314,7 +334,7 @@ impl Tree {
         self.nodes.reserve(listing.len());
         for (index, (name, meta)) in listing.iter().enumerate() {
             let id = self.attach(parent, name, meta);
-            let node = &self.nodes[id.0 as usize];
+            let node = &self.nodes[id.index as usize];
             if node.kind == Kind::Directory && node.state == State::Ok {
                 walk.push((id, index));
             }
@@ -326,23 +346,44 @@ impl Tree {
     /// its own sizes. Returns whether it is a directory to walk again. The root always is, any
     /// other mount point is not.
     pub(crate) fn reset(&mut self, id: EntryId, meta: &Meta) -> bool {
-        let mut child = std::mem::replace(&mut self.nodes[id.0 as usize].first_child, NONE);
+        if id == self.root() {
+            self.clear();
+            self.account(id, meta);
+            return meta.kind == Kind::Directory;
+        }
+        let mut child = std::mem::replace(&mut self.nodes[id.index as usize].first_child, NONE);
         while child != NONE {
             let next = self.nodes[child as usize].next_sibling;
-            self.drop_subtree(EntryId(child));
+            self.drop_subtree(self.id_at(child));
             child = next;
         }
         self.unaccount(id);
-        let state = if id == self.root() {
-            State::Ok
-        } else {
-            self.state_of(meta)
-        };
-        let node = &mut self.nodes[id.0 as usize];
+        let state = self.state_of(meta);
+        let node = &mut self.nodes[id.index as usize];
         node.kind = meta.kind;
         node.state = state;
         self.account(id, meta);
         meta.kind == Kind::Directory && state == State::Ok
+    }
+
+    /// Empties the tree down to its root for a full rescan. Every other entry goes, with the room it
+    /// took in the arena, and the next generation of ids starts, so the old ids resolve to `None`.
+    fn clear(&mut self) {
+        let root = &mut self.nodes[0];
+        let name_len = root.name_len as usize;
+        root.first_child = NONE;
+        root.items = 0;
+        root.sizes = Sizes::default();
+        root.state = State::Ok;
+        self.nodes.truncate(1);
+        self.names.truncate(name_len);
+        self.links.clear();
+        self.link_keys.clear();
+        self.blocked = 0;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("fewer than 4 billion root rescans");
     }
 
     /// Marks a directory as unreadable. It loses its own allocation.
@@ -351,7 +392,7 @@ impl Tree {
             return;
         }
         self.unaccount(id);
-        self.nodes[id.0 as usize].state = State::Blocked;
+        self.nodes[id.index as usize].state = State::Blocked;
         self.blocked += 1;
     }
 
@@ -380,16 +421,16 @@ impl Tree {
     /// Adds a fresh entry as the first child of a live `parent` and accounts for it.
     fn attach(&mut self, parent: EntryId, name: &[u8], meta: &Meta) -> EntryId {
         let state = self.state_of(meta);
-        let id = self.push_node(name, meta.kind, state, parent.0);
-        let first = std::mem::replace(&mut self.nodes[parent.0 as usize].first_child, id.0);
-        self.nodes[id.0 as usize].next_sibling = first;
+        let id = self.push_node(name, meta.kind, state, parent.index);
+        let first = std::mem::replace(&mut self.nodes[parent.index as usize].first_child, id.index);
+        self.nodes[id.index as usize].next_sibling = first;
         self.for_ancestors(id, |node| node.items += 1);
         self.account(id, meta);
         id
     }
 
     fn push_node(&mut self, name: &[u8], kind: Kind, state: State, parent: u32) -> EntryId {
-        let id = EntryId(u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries"));
+        let id = self.id_at(u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries"));
         self.nodes.push(Node {
             name_start: u32::try_from(self.names.len()).expect("names fit in 4 GB"),
             name_len: u16::try_from(name.len()).expect("a name is at most NAME_MAX bytes"),
@@ -409,7 +450,7 @@ impl Tree {
 
     /// Runs `f` on every ancestor of `id`, nearest first.
     fn for_ancestors(&mut self, id: EntryId, mut f: impl FnMut(&mut Node)) {
-        let mut parent = self.nodes[id.0 as usize].parent;
+        let mut parent = self.nodes[id.index as usize].parent;
         while parent != NONE {
             let node = &mut self.nodes[parent as usize];
             f(node);
@@ -419,7 +460,7 @@ impl Tree {
 
     /// Adds `sizes` to an entry and all its ancestors.
     fn grow(&mut self, id: EntryId, sizes: Sizes) {
-        self.nodes[id.0 as usize].sizes.add(sizes);
+        self.nodes[id.index as usize].sizes.add(sizes);
         self.for_ancestors(id, |node| node.sizes.add(sizes));
     }
 
@@ -427,7 +468,7 @@ impl Tree {
     /// than one link. The entry must have no children. A path joining a group whose file has
     /// changed size since its counted path was read moves the group to the new sizes.
     fn account(&mut self, id: EntryId, meta: &Meta) {
-        let node = &self.nodes[id.0 as usize];
+        let node = &self.nodes[id.index as usize];
         if node.state != State::Ok {
             return;
         }
@@ -445,7 +486,7 @@ impl Tree {
             if let Some(group) = self.links.get_mut(&key) {
                 group.others.push(id);
                 let (counted, old) = (group.counted, std::mem::replace(&mut group.sizes, own));
-                self.nodes[id.0 as usize].state = State::Linked;
+                self.nodes[id.index as usize].state = State::Linked;
                 if old != own {
                     self.shrink(counted, old);
                     self.grow(counted, own);
@@ -466,17 +507,17 @@ impl Tree {
 
     /// Takes `sizes` out of an entry and all its ancestors.
     fn shrink(&mut self, id: EntryId, sizes: Sizes) {
-        self.nodes[id.0 as usize].sizes.sub(sizes);
+        self.nodes[id.index as usize].sizes.sub(sizes);
         self.for_ancestors(id, |node| node.sizes.sub(sizes));
     }
 
     /// Takes an entry's own sizes back out of it and its ancestors, as if it had none. The entry
     /// must have no children. A counted hard link hands its sizes to another path.
     fn unaccount(&mut self, id: EntryId) {
-        let own = std::mem::take(&mut self.nodes[id.0 as usize].sizes);
+        let own = std::mem::take(&mut self.nodes[id.index as usize].sizes);
         self.for_ancestors(id, |node| node.sizes.sub(own));
         self.leave_link_group(id);
-        let node = &mut self.nodes[id.0 as usize];
+        let node = &mut self.nodes[id.index as usize];
         if node.state == State::Blocked {
             self.blocked -= 1;
         }
@@ -500,7 +541,7 @@ impl Tree {
         let nodes = &self.nodes;
         group
             .others
-            .retain(|other| !nodes[other.0 as usize].removed);
+            .retain(|other| !nodes[other.index as usize].removed);
         if group.others.is_empty() {
             self.links.remove(&key);
             return;
@@ -508,22 +549,22 @@ impl Tree {
         let promoted = group.others.remove(0);
         group.counted = promoted;
         let sizes = group.sizes;
-        self.nodes[promoted.0 as usize].state = State::Ok;
+        self.nodes[promoted.index as usize].state = State::Ok;
         self.grow(promoted, sizes);
     }
 
     /// Takes `id` out of its parent's child list.
     fn unlink(&mut self, id: EntryId) {
-        let parent = self.nodes[id.0 as usize].parent as usize;
-        let next = self.nodes[id.0 as usize].next_sibling;
-        if self.nodes[parent].first_child == id.0 {
+        let parent = self.nodes[id.index as usize].parent as usize;
+        let next = self.nodes[id.index as usize].next_sibling;
+        if self.nodes[parent].first_child == id.index {
             self.nodes[parent].first_child = next;
             return;
         }
         let mut child = self.nodes[parent].first_child;
         while child != NONE {
             let node = &mut self.nodes[child as usize];
-            if node.next_sibling == id.0 {
+            if node.next_sibling == id.index {
                 node.next_sibling = next;
                 return;
             }
@@ -535,7 +576,7 @@ impl Tree {
     /// it out of its parent's child list.
     fn drop_subtree(&mut self, top: EntryId) {
         let (sizes, items) = {
-            let node = &self.nodes[top.0 as usize];
+            let node = &self.nodes[top.index as usize];
             (node.sizes, node.items + 1)
         };
         self.for_ancestors(top, |node| {
@@ -552,7 +593,7 @@ impl Tree {
         // Everything is marked first, so a counted hard link is never promoted to a path that is
         // about to go too.
         for id in &subtree {
-            let node = &mut self.nodes[id.0 as usize];
+            let node = &mut self.nodes[id.index as usize];
             node.removed = true;
             if node.state == State::Blocked {
                 self.blocked -= 1;
@@ -600,6 +641,50 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("{path} exists"));
         }
         id
+    }
+
+    #[test]
+    fn root_rescan_reuses_the_arena_and_retires_old_ids() {
+        use crate::{Event, Outcome, Scan, ScanOptions};
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a/one", "a/two", "b/three"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let (sender, events) = mpsc::channel();
+        let (mut scan, job) = Scan::start(dir.path(), ScanOptions::default(), move |event| {
+            let _ = sender.send(event);
+        })
+        .unwrap();
+        let wait = |job| loop {
+            if let Event::Done { job: done, outcome } = events.recv().unwrap()
+                && done == job
+            {
+                assert_eq!(outcome, Outcome::Finished);
+                return;
+            }
+        };
+        wait(job);
+        let root = scan.read().root();
+        let old = find(&scan.read(), "a/one");
+        let lengths = |tree: &Tree| (tree.nodes.len(), tree.names.len());
+
+        wait(scan.rescan(root));
+        let once = lengths(&scan.read());
+        wait(scan.rescan(root));
+        let tree = scan.read();
+        assert_eq!(lengths(&tree), once);
+        assert_eq!(once.0, 6, "the root and five entries");
+        assert!(tree.entry(old).is_none());
+        assert_eq!(tree.root(), root);
+        let new = find(&tree, "a/one");
+        assert_ne!(new, old);
+        assert_eq!(tree.path(new), Some(dir.path().join("a/one")));
+        assert_eq!(tree.entry(root).unwrap().items(), 5);
+        assert_consistent(&tree);
     }
 
     #[test]
