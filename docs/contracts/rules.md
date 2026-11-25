@@ -28,7 +28,8 @@ match = ".nuxt"
 ```
 
 - The file is read at the start of every scan and rescan.
-- User rules are added to the built-in rules. A user rule with the same `match` and `sibling` as a built-in one replaces its label.
+- User rules are added to the built-in rules. A user rule with the same `match` and `sibling` as a built-in one replaces its label. When several rules match one directory, a user rule wins over a built-in one.
+- `match` is a name, a glob with `*` and `?` on the name only, or a `~/` path. A `match` with another `/`, or a glob in a `~/` path, is an error. `sibling` is a single name.
 - A file that doesn't parse, or a rule with an unknown key or a missing `label` or `match`, is reported in the app with the line number. The scan then runs with the built-in rules only.
 - There is no way to switch off a built-in rule in the first release.
 
@@ -49,9 +50,13 @@ The built-in rules are written in the same format and compiled into the app. The
 | Bun cache | `~/.bun/install/cache` | |
 | Homebrew cache | `~/Library/Caches/Homebrew` | |
 | Gradle caches | `~/.gradle/caches` | |
-| Nuxt and Next build output | `.nuxt`, `.next` | `package.json` |
-| Python caches | `__pycache__`, `.venv` | |
+| Nuxt build output | `.nuxt` | `package.json` |
+| Next build output | `.next` | `package.json` |
+| Python bytecode cache | `__pycache__` | |
+| Python virtual environment | `.venv` | |
 | Composer vendor | `vendor` | `composer.json` |
+
+One built-in rule exists per row. The source is `crates/compactor-scan/src/rules/builtin.toml`, with a comment on why deleting each folder is safe. `.venv` has no sibling: projects declare dependencies in `pyproject.toml`, `requirements.txt` or `setup.py`, and a single `sibling` can't name them all. `~/Library/Developer/Xcode/iOS DeviceSupport` and `~/.gradle/caches` are the tools' documented default locations and only exist once a device or Gradle was used.
 
 A rule is built in only when deleting the directory loses nothing a tool can't rebuild or download again. Docker's disk image, user caches in general and `~/Library/Caches` as a whole are left out: removing them can lose data or break running apps.
 
