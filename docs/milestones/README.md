@@ -6,7 +6,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 
 | ID | Milestone | Dependencies | Owner | Status |
 | --- | --- | --- | --- | --- |
-| 01 | [Contracts, fixtures and workspace](01-contracts-fixtures-and-workspace.md) | None | Core | Planned |
+| 01 | [Contracts, fixtures and workspace](01-contracts-fixtures-and-workspace.md) | None | Core | In progress: all criteria met locally, CI waits for a push ([evidence](../evidence/m01-contracts-fixtures-and-workspace.md)) |
 | 02 | [Scanner](02-scanner.md) | 01 | Core | Planned |
 | 03 | [Scan window](03-scan-window.md) | 01, 02 | App | Planned |
 | 04 | [Basket](04-basket.md) | 03 | App, Platform | Planned |

@@ -1,22 +1,22 @@
 {
-  "note": "Pinned references. Checkouts go to the ignored .sources/ directory. Milestone 01 confirms these pins in Cargo.toml and updates this file if it moves them.",
+  "note": "Pinned references. Checkouts go to the ignored .sources/ directory. The crate versions here and in the root Cargo.toml must match exactly.",
   "sources": [
     {
       "name": "gpui",
       "repository": "https://github.com/zed-industries/zed",
       "path": "crates/gpui",
-      "revision": "f816e1f9263e3a8ef63c4baaa02e1441ce1c6038",
+      "revision": "f126950",
       "license": "Apache-2.0",
       "contributes": "UI framework, Metal rendering, uniform lists, key contexts and actions",
-      "crate": "gpui-pre =0.3.11 (crates.io snapshot of this Zed commit, the pin Shot Studio uses)"
+      "crate": "gpui-pre =0.3.14 and gpui-pre-platform =0.3.14 (crates.io snapshot of this Zed commit, the version gpui-component 0.11.0 requires)"
     },
     {
       "name": "gpui-component",
       "repository": "https://github.com/longbridge/gpui-kit",
-      "revision": "7591a35eced761e3613c01e71ff04c10129dae1a",
+      "revision": "e97fe438129c5e4ccab504f2e6fafd9a4e396bba",
       "license": "Apache-2.0",
       "contributes": "Standard widgets (inputs, dialogs, settings controls), restyled with Compactor tokens",
-      "crate": "gpui-component =0.9.0 (tag v0.9.0)",
+      "crate": "gpui-component =0.11.0 (tag v0.11.0)",
       "status": "Adopted, see docs/decisions/0009-gpui-component-for-standard-widgets.md"
     },
     {
@@ -24,7 +24,7 @@
       "repository": "https://github.com/coderscantina/shot-studio",
       "revision": "unpinned, read the current main",
       "license": "MIT",
-      "contributes": "Template for the workspace layout, gpui pins, bundle, signing and release scripts, CI and the community file set"
+      "contributes": "Template for the workspace layout, toolchain, bundle, signing and release scripts, CI and the community file set"
     }
   ]
 }
