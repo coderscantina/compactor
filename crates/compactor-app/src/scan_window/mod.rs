@@ -51,7 +51,7 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt};
 
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};
@@ -586,7 +586,8 @@ impl Render for ScanWindow {
         detail::request(self, cx);
         self.quick_look_follow();
         let entity = cx.entity();
-        let (header, summary, selection) = {
+        let dialog = window.has_active_dialog(cx);
+        let (header, summary, mut selection) = {
             let tree = self.scan.read();
             (
                 header::render(self, &tree, &palette, entity.clone(), window),
@@ -594,6 +595,9 @@ impl Render for ScanWindow {
                 self.footer_selection(&tree, window, cx),
             )
         };
+        if dialog {
+            selection.focus = Focus::Dialog;
+        }
         let handles = if self.lens_open() {
             Vec::new()
         } else {

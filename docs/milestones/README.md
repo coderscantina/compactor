@@ -28,7 +28,6 @@ None. Settled by Mike on 2026-11-25: targets and the 20 MB per slice binary budg
 
 Found by agents and waiting for a task. Remove a line when it's fixed.
 
-- While a basket dialog is open, the bottom strip still shows the window's keys, which the dialog doesn't pass on.
 - `?` was checked with a Shift+/ key event posted to the HID stream (US layout, keycode 44), which opened the keys card in the signed bundle, not with a hand on a keyboard. gpui reports Shift+/ as the key `?` without Shift, which is what the binding matches. Layouts where `?` sits elsewhere are untested.
 - Column resizing was checked with real pointer events (one drag, one double-click posted through CoreGraphics) and synthetic ones, not with a hand on a trackpad. The drag layer also follows moves and the button release outside the window, which was not exercised.
 - "Grant Full Disk Access" from the palette was not run, it opens System Settings. It calls the same function as the strip's button.
