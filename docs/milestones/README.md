@@ -7,7 +7,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | ID | Milestone | Dependencies | Owner | Status |
 | --- | --- | --- | --- | --- |
 | 01 | [Contracts, fixtures and workspace](01-contracts-fixtures-and-workspace.md) | None | Core | In progress: all criteria met locally, CI waits for a push ([evidence](../evidence/m01-contracts-fixtures-and-workspace.md)) |
-| 02 | [Scanner](02-scanner.md) | 01 | Core | Planned |
+| 02 | [Scanner](02-scanner.md) | 01 | Core | In progress: criteria met on `t3/implement-parallel-scanner`, waits for merge. Competitor comparison not run at Mike's request ([evidence](../evidence/m02-scanner.md)) |
 | 03 | [Scan window](03-scan-window.md) | 01, 02 | App | Planned |
 | 04 | [Basket](04-basket.md) | 03 | App, Platform | Planned |
 | 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | Planned |
