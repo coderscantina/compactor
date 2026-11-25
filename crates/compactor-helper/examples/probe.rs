@@ -47,6 +47,7 @@ fn main() -> ExitCode {
                 ClientError::Untrusted => "untrusted",
                 ClientError::Version => "version",
                 ClientError::Malformed => "malformed",
+                ClientError::NotAdmin => "not-admin",
                 ClientError::Other(_) => "other",
             };
             println!("error {kind}");

@@ -46,6 +46,8 @@ unsafe extern "C" {
         len: *mut usize,
     ) -> *const c_void;
     fn xpc_dictionary_get_string(dictionary: Raw, key: *const c_char) -> *const c_char;
+    // Exported by libxpc and used by `SecCodeCreateWithXPCMessage`, not in the public headers.
+    fn xpc_dictionary_get_audit_token(dictionary: Raw, token: *mut AuditToken);
 
     fn xpc_connection_create_mach_service(name: *const c_char, queue: Raw, flags: u64) -> Raw;
     fn xpc_connection_set_event_handler(connection: Raw, handler: &Block<dyn Fn(Raw)>);
@@ -64,6 +66,18 @@ unsafe extern "C" {
     );
 
     fn dispatch_main() -> !;
+}
+
+/// `audit_token_t`: who sent a message, fixed when it was sent.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct AuditToken {
+    val: [u32; 8],
+}
+
+#[link(name = "bsm")]
+unsafe extern "C" {
+    fn audit_token_to_euid(token: AuditToken) -> libc::uid_t;
 }
 
 /// An XPC object this side holds a reference to.
@@ -188,6 +202,16 @@ impl Object {
         unsafe {
             let bytes = xpc_dictionary_get_data(self.as_raw(), key.as_ptr(), &mut len);
             (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes.cast::<u8>(), len))
+        }
+    }
+
+    /// The effective user id of the process that sent this message, from its audit token.
+    pub fn sender_euid(&self) -> libc::uid_t {
+        let mut token = AuditToken::default();
+        // SAFETY: a live message dictionary and room for one audit token.
+        unsafe {
+            xpc_dictionary_get_audit_token(self.as_raw(), &mut token);
+            audit_token_to_euid(token)
         }
     }
 

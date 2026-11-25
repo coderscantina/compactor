@@ -3,13 +3,15 @@
 //!
 //! launchd starts it when the app sends to its Mach service. Every new connection gets the
 //! app's code signing requirement before it is resumed, and every message is checked again by
-//! its audit token before anything in it is read. The helper exits after
+//! its audit token before anything in it is read, the code and the user behind it: the helper
+//! answers administrators only. The helper exits after
 //! [`IDLE`] without a request.
 //!
 //! `--service <name>` listens on another Mach service. launchd only lets a process listen on
 //! the services its own plist names, so this serves the trust test, which runs the helper as
 //! the ordinary user under a private name.
 
+mod admin;
 mod delete;
 mod paths;
 
@@ -100,6 +102,10 @@ fn handle(message: &Object) {
 fn answer(message: &Object, caller: &Path) -> Reply {
     if message.u64(KEY_VERSION) != VERSION {
         return Reply::UnknownVersion;
+    }
+    // The signature says which code sent the message, not which person runs it.
+    if !admin::is_admin(message.sender_euid()) {
+        return Reply::NotAdmin;
     }
     match message.data(KEY_BODY).and_then(Request::decode) {
         None => Reply::Malformed,

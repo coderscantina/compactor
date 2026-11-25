@@ -59,6 +59,9 @@ static OUT_OF_DATE: AtomicBool = AtomicBool::new(false);
 /// Set when the helper didn't answer or failed the signature check, so a scan with many
 /// blocked folders doesn't wait for each. Cleared when the status is read again.
 static UNREACHABLE: AtomicBool = AtomicBool::new(false);
+/// Set when the helper refused because the user isn't an administrator. Cleared with
+/// [`UNREACHABLE`].
+static NOT_ADMIN: AtomicBool = AtomicBool::new(false);
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::system);
 /// Read once: macOS applies a new grant to a running app only after a restart.
 static FULL_DISK_ACCESS: LazyLock<bool> =
@@ -137,6 +140,10 @@ fn send(request: &Request) -> io::Result<Reply> {
             ClientError::Version => OUT_OF_DATE.store(true, Ordering::Relaxed),
             ClientError::Unavailable | ClientError::Untrusted => {
                 UNREACHABLE.store(true, Ordering::Relaxed)
+            }
+            ClientError::NotAdmin => {
+                NOT_ADMIN.store(true, Ordering::Relaxed);
+                UNREACHABLE.store(true, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -229,6 +236,7 @@ fn open_login_items() {
 fn set_status(new: Status, cx: &mut App) {
     ENABLED.store(new == Status::Enabled, Ordering::Relaxed);
     UNREACHABLE.store(false, Ordering::Relaxed);
+    NOT_ADMIN.store(false, Ordering::Relaxed);
     if new == Status::Enabled {
         OUT_OF_DATE.store(false, Ordering::Relaxed);
         basket::set_helper(Arc::new(delete), cx);
@@ -380,6 +388,9 @@ fn section(palette: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
     let focused = state.focus.is_focused(window);
     let line: SharedString = match (&state.error, status) {
         (Some(error), _) => error.clone(),
+        (None, Status::Enabled) if NOT_ADMIN.load(Ordering::Relaxed) => {
+            ClientError::NotAdmin.to_string().into()
+        }
         (None, Status::Enabled) if UNREACHABLE.load(Ordering::Relaxed) => {
             "Enabled, but it didn't answer. Switch it off and on again.".into()
         }

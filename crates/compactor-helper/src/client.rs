@@ -19,6 +19,8 @@ pub enum ClientError {
     Version,
     /// The reply didn't decode, or the helper didn't understand the request.
     Malformed,
+    /// The user isn't an administrator, and the helper answers administrators only.
+    NotAdmin,
     Other(String),
 }
 
@@ -29,6 +31,7 @@ impl fmt::Display for ClientError {
             ClientError::Untrusted => f.write_str("The helper's signature doesn't match"),
             ClientError::Version => f.write_str("The helper is out of date, register it again"),
             ClientError::Malformed => f.write_str("The helper sent an unreadable reply"),
+            ClientError::NotAdmin => f.write_str("The helper only works for administrators"),
             ClientError::Other(text) => f.write_str(text),
         }
     }
@@ -120,6 +123,7 @@ impl Client {
         }
         match reply.data(KEY_BODY).and_then(Reply::decode) {
             Some(Reply::UnknownVersion) => Err(ClientError::Version),
+            Some(Reply::NotAdmin) => Err(ClientError::NotAdmin),
             Some(Reply::Malformed) | None => Err(ClientError::Malformed),
             Some(reply) => Ok(reply),
         }

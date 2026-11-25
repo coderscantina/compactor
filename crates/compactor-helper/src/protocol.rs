@@ -13,7 +13,7 @@ use compactor_scan::{Kind, RawEntry};
 
 /// Raised whenever a request or reply changes shape. App and helper ship together, so a helper
 /// that sees another version was registered from an older or newer bundle.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 pub const KEY_VERSION: &std::ffi::CStr = c"version";
 pub const KEY_BODY: &std::ffi::CStr = c"body";
@@ -77,6 +77,8 @@ pub enum Reply {
     UnknownVersion,
     /// The request didn't decode.
     Malformed,
+    /// The user running the app is not an administrator, so the helper does nothing for them.
+    NotAdmin,
 }
 
 const READ_DIR: u8 = 1;
@@ -87,6 +89,7 @@ const DELETED: u8 = 2;
 const FAILED: u8 = 3;
 const UNKNOWN_VERSION: u8 = 4;
 const MALFORMED: u8 = 5;
+const NOT_ADMIN: u8 = 6;
 
 impl Request {
     pub fn encode(&self) -> Vec<u8> {
@@ -174,6 +177,7 @@ impl Reply {
             }
             Reply::UnknownVersion => out.u8(UNKNOWN_VERSION),
             Reply::Malformed => out.u8(MALFORMED),
+            Reply::NotAdmin => out.u8(NOT_ADMIN),
         }
         out.0
     }
@@ -220,6 +224,7 @@ impl Reply {
             FAILED => Reply::Failed(input.failure()?),
             UNKNOWN_VERSION => Reply::UnknownVersion,
             MALFORMED => Reply::Malformed,
+            NOT_ADMIN => Reply::NotAdmin,
             _ => return None,
         };
         input.0.is_empty().then_some(reply)
@@ -337,6 +342,7 @@ mod tests {
             Reply::Failed(Failure::new(libc::ENOENT, "No such file or directory")),
             Reply::UnknownVersion,
             Reply::Malformed,
+            Reply::NotAdmin,
         ];
         for reply in replies {
             assert_eq!(Reply::decode(&reply.encode()), Some(reply));
