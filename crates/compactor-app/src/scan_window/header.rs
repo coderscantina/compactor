@@ -23,6 +23,10 @@ use crate::ui;
 const SEPARATOR_GAP: Pixels = px(6.);
 /// Space between the breadcrumb and the status.
 const GAP: Pixels = px(16.);
+/// Space between the status's items: progress, blocked count and figures.
+const STATUS_GAP: Pixels = px(12.);
+/// Space between a figure and its label, and between the lock and its count.
+const INNER_GAP: Pixels = px(4.);
 const PADDING_RIGHT: Pixels = px(16.);
 
 struct Segment {
@@ -241,7 +245,6 @@ fn status(this: &ScanWindow, tree: &Tree, palette: &Palette, window: &mut Window
         _ => vec![(format::size(total), mode_label)],
     };
 
-    let gap = px(12.);
     let mut width = px(0.);
     let mut parts = 0;
     let mut add = |part: Pixels| {
@@ -252,24 +255,27 @@ fn status(this: &ScanWindow, tree: &Tree, palette: &Palette, window: &mut Window
         add(measure(window, progress, TEXT_SM, FontWeight::NORMAL));
     }
     if let Some(blocked) = &blocked {
-        add(theme::ICON_SM + px(4.) + measure(window, blocked, TEXT_SM, FontWeight::NORMAL));
+        add(theme::ICON_SM + INNER_GAP + measure(window, blocked, TEXT_SM, FontWeight::NORMAL));
     }
     for (value, label) in &figures {
         let label = if label.is_empty() {
             px(0.)
         } else {
-            px(4.) + measure(window, label, TEXT_SM, FontWeight::NORMAL)
+            INNER_GAP + measure(window, label, TEXT_SM, FontWeight::NORMAL)
         };
         add(measure(window, value, TEXT_SM, FontWeight::MEDIUM) + label);
     }
-    let width = width + gap * (parts.max(1) - 1) as f32;
+    let width = width + STATUS_GAP * (parts.max(1) - 1) as f32;
 
+    // Every item is one line of 13 px text, so centring their boxes puts the text on one baseline
+    // and the lock on the text's centre line. `items_baseline` would not: gpui gives taffy no text
+    // baselines, so a box's baseline is its first child's bottom edge, the lock's for the count.
     let muted: Hsla = palette.muted.into();
     let element = div()
         .flex_none()
         .flex()
-        .items_baseline()
-        .gap(gap)
+        .items_center()
+        .gap(STATUS_GAP)
         .text_size(TEXT_SM)
         .text_color(muted)
         .font_features(ui::tabular())
@@ -279,8 +285,8 @@ fn status(this: &ScanWindow, tree: &Tree, palette: &Palette, window: &mut Window
         .children(figures.into_iter().map(|(value, label)| {
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(4.))
+                .items_center()
+                .gap(INNER_GAP)
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
