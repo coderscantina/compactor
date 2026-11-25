@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Bundled at Contents/Library/LaunchDaemons/ and registered with
+     SMAppService.daemon(plistName: "com.coderscantina.compactor.helper.plist").
+     BundleProgram is relative to the app bundle. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.coderscantina.compactor.helper</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/compactor-helper</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.coderscantina.compactor.helper</key>
+		<true/>
+	</dict>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.coderscantina.compactor</string>
+	</array>
+</dict>
+</plist>
