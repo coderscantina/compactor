@@ -1,11 +1,11 @@
 //! The fixed-width slot for the basket panel on the right of the columns, and the window's
 //! basket actions. `basket::attach` fills the slot with `ScanWindow::set_basket`.
 
-use gpui::{App, Context, Div, Entity, ParentElement, Styled, Window, div};
+use gpui::{Context, Div, Entity, ParentElement, Styled, Window, div};
 
 use super::ScanWindow;
 use crate::actions::{ApplyBasket, CloseWindow, FocusBasket, ToggleMark};
-use crate::basket::{self, BasketPanel};
+use crate::basket::{self, BasketPanel, TogglePermanent};
 use crate::theme::{BASKET_WIDTH, Palette};
 
 #[derive(Default)]
@@ -16,12 +16,6 @@ pub(super) struct BasketSlot {
 impl BasketSlot {
     pub(super) fn set(&mut self, panel: Entity<BasketPanel>) {
         self.panel = Some(panel);
-    }
-
-    pub(super) fn is_filled(&self, cx: &App) -> bool {
-        self.panel
-            .as_ref()
-            .is_some_and(|panel| !panel.read(cx).is_empty())
     }
 
     pub(super) fn render(&self, palette: &Palette) -> Div {
@@ -71,6 +65,19 @@ impl ScanWindow {
     ) {
         if let Some(panel) = self.basket.panel.clone() {
             basket::review(panel, cx.weak_entity(), window, cx);
+        }
+    }
+
+    /// From the palette: switches the whole basket between the Trash and delete for good, as P
+    /// does in the preview.
+    pub(super) fn toggle_permanent(
+        &mut self,
+        _: &TogglePermanent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = &self.basket.panel {
+            panel.update(cx, |panel, cx| panel.toggle_permanent(cx));
         }
     }
 

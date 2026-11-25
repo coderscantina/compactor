@@ -1,9 +1,10 @@
 //! The actions on the selection: Quick Look, reveal in Finder, open in terminal, copy the path,
-//! copy a summary of the column, and Esc closing the topmost thing.
+//! copy a summary of the column, and Esc closing the topmost thing. While the lens is open they
+//! act on its selected row.
 
 use std::path::PathBuf;
 
-use compactor_scan::{Kind, SizeMode, State, Tree};
+use compactor_scan::{EntryId, Kind, SizeMode, State, Tree};
 use gpui::{ClipboardItem, Context, Window};
 
 use super::ScanWindow;
@@ -45,8 +46,18 @@ pub fn summary(tree: &Tree, column: &Column, mode: SizeMode) -> String {
 }
 
 impl ScanWindow {
+    /// The entry the actions on the selection act on: the lens's row while the lens is open,
+    /// else the focused column's.
+    pub(super) fn acting_entry(&self) -> Option<EntryId> {
+        if self.lens_open() {
+            self.lens_selected()
+        } else {
+            self.selected_entry()
+        }
+    }
+
     fn selected_path(&self) -> Option<PathBuf> {
-        self.scan.read().path(self.selected_entry()?)
+        self.scan.read().path(self.acting_entry()?)
     }
 
     /// Moves an open Quick Look panel along with the selection. Called every frame.
@@ -78,11 +89,11 @@ impl ScanWindow {
         &mut self,
         _: &OpenInTerminal,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         let folder = {
             let tree = self.scan.read();
-            self.selected_entry().and_then(|id| {
+            self.acting_entry().and_then(|id| {
                 let entry = tree.entry(id)?;
                 match entry.kind() {
                     Kind::Directory => tree.path(id),
@@ -91,7 +102,7 @@ impl ScanWindow {
             })
         };
         if let Some(folder) = folder {
-            terminal::open(&terminal::app(), &folder);
+            terminal::open(crate::prefs::terminal_app(cx), &folder);
         }
     }
 

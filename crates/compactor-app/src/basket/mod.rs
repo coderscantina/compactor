@@ -4,9 +4,9 @@
 //!
 //! For later milestones:
 //!
-//! - the lens marks entries with [`BasketPanel::mark`] and [`MarkOrigin::Lens`], which default
-//!   to a permanent delete, and reads [`BasketPanel::len`] and [`BasketPanel::total`]. The panel
-//!   is `ScanWindow::basket`;
+//! - the lens marks entries through the [`LensMarker`] that [`attach`] registers, with
+//!   [`MarkOrigin::Lens`], which defaults to a permanent delete. The panel is
+//!   `ScanWindow::basket`;
 //! - the helper routes the items the user can't remove with [`set_helper`]. Until one is set,
 //!   the preview lists them as needing the helper and Apply skips them.
 
@@ -18,6 +18,8 @@ mod parts;
 mod preview;
 
 use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Entity, FocusHandle, Global, KeyBinding, ParentElement, Render, Styled,
@@ -29,7 +31,10 @@ pub use apply::HelperDelete;
 pub use model::{Basket, Destination, Item, MarkOrigin, Marked};
 pub use panel::BasketPanel;
 
+use compactor_scan::{EntryId, Tree};
+
 use crate::format;
+use crate::reclaimable::LensMarker;
 use crate::scan_window::ScanWindow;
 use crate::theme;
 use notice::Notice;
@@ -54,7 +59,8 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// Gives a new scan window its basket: the panel, the row marks and the notice on close.
+/// Gives a new scan window its basket: the panel, the row marks, the lens's marks and the notice
+/// on close.
 pub fn attach(scan_window: &Entity<ScanWindow>, window: &mut Window, cx: &mut App) {
     let panel = cx.new(|cx| BasketPanel::new(scan_window, cx));
     scan_window.update(cx, |this, cx| {
@@ -63,9 +69,33 @@ pub fn attach(scan_window: &Entity<ScanWindow>, window: &mut Window, cx: &mut Ap
             move |entry, decoration, cx| decorated.read(cx).decorate(entry, decoration),
             cx,
         );
+        this.set_lens_marker(Rc::new(LensMarks(panel.downgrade())), cx);
         this.set_basket(panel, cx);
     });
     window.on_window_should_close(cx, may_close);
+}
+
+/// The lens marks into the panel. Its items default to a permanent delete.
+struct LensMarks(WeakEntity<BasketPanel>);
+
+impl LensMarker for LensMarks {
+    fn mark(&self, tree: &Tree, id: EntryId, cx: &mut App) {
+        if let Some(panel) = self.0.upgrade() {
+            panel.update(cx, |panel, cx| panel.mark(tree, id, MarkOrigin::Lens, cx));
+        }
+    }
+
+    fn unmark(&self, path: &Path, cx: &mut App) {
+        if let Some(panel) = self.0.upgrade() {
+            panel.update(cx, |panel, cx| panel.unmark_path(path, cx));
+        }
+    }
+
+    fn is_marked(&self, path: &Path, cx: &App) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|panel| panel.read(cx).basket().holds(path))
+    }
 }
 
 struct Helper(HelperDelete);
@@ -122,6 +152,13 @@ fn open<V: Dialogue>(view: Entity<V>, window: &mut Window, cx: &mut App) {
             .bg(theme::palette(cx).float)
             .child(view.clone())
     });
+}
+
+/// Opens the Trash in Finder. A failure goes to stderr.
+pub fn open_trash() {
+    if let Err(error) = crate::fs_ops::open_trash() {
+        eprintln!("compactor: open the Trash: {error}");
+    }
 }
 
 /// The panel of the scan window in `window`.

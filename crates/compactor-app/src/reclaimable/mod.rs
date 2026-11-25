@@ -18,7 +18,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use compactor_scan::{Entry, RuleSet, RulesError, Scan};
+use compactor_scan::{Entry, EntryId, RuleSet, RulesError, Scan, Tree};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, ParentElement, Rgba,
     StatefulInteractiveElement, Styled, Window, actions, div, px,
@@ -58,11 +58,14 @@ const EXAMPLE: &str = r#"# Compactor reclaimable rules. Each [[rule]] tags the f
 # match = ".nuxt"
 "#;
 
-/// Marks lens items into the basket. Milestone 04 implements it on the basket.
+/// Marks lens items into the basket, which implements it.
 pub trait LensMarker {
-    /// Adds `path` to the basket, set to delete permanently. The lens calls it only for paths
-    /// that aren't marked yet.
-    fn mark(&self, path: &Path, cx: &mut App);
+    /// Adds the entry to the basket, set to delete permanently. The lens calls it only for
+    /// entries that aren't marked yet.
+    fn mark(&self, tree: &Tree, id: EntryId, cx: &mut App);
+    /// Takes a marked item out of the basket.
+    fn unmark(&self, path: &Path, cx: &mut App);
+    /// Whether the basket holds `path`, as an item or inside one.
     fn is_marked(&self, path: &Path, cx: &App) -> bool;
 }
 

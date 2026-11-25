@@ -1,14 +1,14 @@
 //! The Full Disk Access hint: a quiet strip under a scan window's header, shown once a scan has
 //! ended with blocked folders while the app lacks Full Disk Access. "Grant Full Disk Access"
 //! opens the settings pane and hides the strip for this run, "Don't show again" hides it for
-//! good.
+//! good. The palette runs both as [`GrantFullDiskAccess`] and [`HideAccessHint`].
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     App, ClickEvent, Div, FontWeight, InteractiveElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, actions, div, px,
 };
 
 use crate::platform::full_disk_access;
@@ -24,12 +24,33 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 
 const HEIGHT: f32 = 40.;
 
+actions!(compactor, [GrantFullDiskAccess, HideAccessHint]);
+
+/// Whether this window shows the strip: its scan ended with blocked folders, the app lacks Full
+/// Disk Access, and the user hasn't opened the pane or hidden the hint.
+pub fn shows(window: &ScanWindow, cx: &App) -> bool {
+    !window.is_scanning()
+        && prefs::get(cx).access_hint
+        && !OPENED.load(Ordering::Relaxed)
+        && window.scan().read().blocked_count() > 0
+        && !*GRANTED
+}
+
+/// Opens the Full Disk Access pane and hides the strip for this run.
+pub fn grant(cx: &mut App) {
+    OPENED.store(true, Ordering::Relaxed);
+    cx.open_url(full_disk_access::SETTINGS_URL);
+    cx.refresh_windows();
+}
+
+/// Hides the strip for good.
+pub fn hide(cx: &mut App) {
+    prefs::update(cx, |prefs| prefs.access_hint = false);
+}
+
 /// The strip, when it applies to this window.
 pub fn render(window: &ScanWindow, palette: &Palette, cx: &App) -> Option<Div> {
-    if window.is_scanning() || !prefs::get(cx).access_hint || OPENED.load(Ordering::Relaxed) {
-        return None;
-    }
-    if window.scan().read().blocked_count() == 0 || *GRANTED {
+    if !shows(window, cx) {
         return None;
     }
     Some(
@@ -59,19 +80,13 @@ pub fn render(window: &ScanWindow, palette: &Palette, cx: &App) -> Option<Div> {
                     .border_color(palette.hairline)
                     .text_color(palette.strong)
                     .hover(|style| style.bg(palette.selection))
-                    .on_click(|_: &ClickEvent, _, cx| {
-                        OPENED.store(true, Ordering::Relaxed);
-                        cx.open_url(full_disk_access::SETTINGS_URL);
-                        cx.refresh_windows();
-                    }),
+                    .on_click(|_: &ClickEvent, _, cx| grant(cx)),
             )
             .child(
                 button("dismiss", "Don't show again")
                     .text_color(palette.muted)
                     .hover(|style| style.text_color(palette.text))
-                    .on_click(|_: &ClickEvent, _, cx| {
-                        prefs::update(cx, |prefs| prefs.access_hint = false);
-                    }),
+                    .on_click(|_: &ClickEvent, _, cx| hide(cx)),
             ),
     )
 }

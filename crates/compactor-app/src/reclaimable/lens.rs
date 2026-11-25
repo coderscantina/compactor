@@ -1,5 +1,6 @@
 //! The reclaimable lens: every match of the scan in one flat list by size, the total on top.
-//! Enter shows the selected item in the columns, Esc closes.
+//! Enter shows the selected item in the columns, Space marks or unmarks it for the basket, Cmd+A
+//! marks every row, Esc closes. Lens items go to the basket set to delete for good.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -123,33 +124,50 @@ impl ScanWindow {
         self.navigate_to(id, cx);
     }
 
-    fn lens_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.lens().and_then(|lens| lens.selected);
-        self.mark_paths(selected.into_iter().collect(), cx);
+    /// The selected row while the lens is open.
+    pub(crate) fn lens_selected(&self) -> Option<EntryId> {
+        match &self.reclaimable.overlay {
+            Some(Overlay::Lens(lens)) => lens.selected,
+            _ => None,
+        }
     }
 
+    /// Space marks the selected row, or unmarks it when it is marked.
+    fn lens_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(marker), Some(id)) = (self.reclaimable.marker.clone(), self.lens_selected())
+        else {
+            return;
+        };
+        let tree = self.scan().read();
+        if let Some(path) = tree.path(id) {
+            if marker.is_marked(&path, cx) {
+                marker.unmark(&path, cx);
+            } else {
+                marker.mark(&tree, id, cx);
+            }
+        }
+        drop(tree);
+        cx.notify();
+    }
+
+    /// Cmd+A marks every row that isn't marked yet.
     fn lens_mark_all(&mut self, _: &MarkAllReclaimable, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(marker) = self.reclaimable.marker.clone() else {
+            return;
+        };
         let rows = self
             .lens()
             .map(|lens| lens.rows.clone())
             .unwrap_or_default();
-        self.mark_paths(rows, cx);
-    }
-
-    /// Marks the entries that aren't marked yet through the registered marker.
-    fn mark_paths(&mut self, ids: Vec<EntryId>, cx: &mut Context<Self>) {
-        let Some(marker) = self.reclaimable.marker.clone() else {
-            return;
-        };
-        let paths: Vec<_> = {
-            let tree = self.scan().read();
-            ids.iter().filter_map(|id| tree.path(*id)).collect()
-        };
-        for path in paths {
-            if !marker.is_marked(&path, cx) {
-                marker.mark(&path, cx);
+        let tree = self.scan().read();
+        for id in rows {
+            if let Some(path) = tree.path(id)
+                && !marker.is_marked(&path, cx)
+            {
+                marker.mark(&tree, id, cx);
             }
         }
+        drop(tree);
         cx.notify();
     }
 

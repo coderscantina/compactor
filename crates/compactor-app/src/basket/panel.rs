@@ -1,11 +1,12 @@
 //! The basket panel in the fixed slot right of the columns: the marked items by size with their
-//! folder and destination, the total and the Review button. B moves focus in and out.
+//! folder and destination, the total and the Review button. B moves focus in and out. Empty, it
+//! says how to mark and shows what the scan's reclaimable folders would free.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use compactor_scan::{Entry, EntryId, SizeMode, Tree};
+use compactor_scan::{Entry, EntryId, SizeMode, Sizes, Tree};
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription,
@@ -28,6 +29,8 @@ pub struct BasketPanel {
     root: PathBuf,
     /// Open column folders that are marked or inside a marked folder: their rows are covered.
     covered_dirs: HashSet<EntryId>,
+    /// The scan's reclaimable total, for the empty basket.
+    reclaimable: Sizes,
     focus: FocusHandle,
     selected: Option<PathBuf>,
     list: UniformListScrollHandle,
@@ -48,6 +51,7 @@ impl BasketPanel {
             mode: scan_window.read(cx).size_mode(),
             root,
             covered_dirs: HashSet::new(),
+            reclaimable: Sizes::default(),
             focus: cx.focus_handle(),
             selected: None,
             list: UniformListScrollHandle::new(),
@@ -105,9 +109,28 @@ impl BasketPanel {
         marked
     }
 
+    /// Takes a marked item out, as Space does in the panel.
+    pub fn unmark_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if self.basket.unmark(path) {
+            self.changed(cx);
+        }
+    }
+
+    /// Whether the panel has the keyboard.
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.basket.clear();
         self.changed(cx);
+    }
+
+    /// Switches every item between the Trash and delete for good.
+    pub fn toggle_permanent(&mut self, cx: &mut Context<Self>) {
+        let permanent = !self.basket.permanent();
+        self.basket.set_permanent(permanent);
+        cx.notify();
     }
 
     pub(super) fn basket_mut(&mut self) -> &mut Basket {
@@ -154,6 +177,11 @@ impl BasketPanel {
         };
         if covered != self.covered_dirs {
             self.covered_dirs = covered;
+            changed = true;
+        }
+        let reclaimable = tree.reclaimable_total();
+        if reclaimable != self.reclaimable {
+            self.reclaimable = reclaimable;
             changed = true;
         }
         drop(tree);
@@ -371,7 +399,7 @@ impl Render for BasketPanel {
             .on_action(cx.listener(Self::unmark))
             .on_action(cx.listener(Self::back_to_columns));
         if self.basket.is_empty() {
-            return panel.child(empty(&palette));
+            return panel.child(empty(self.reclaimable.get(self.mode), &palette));
         }
         let count = format::items(self.basket.len() as u64);
         panel
@@ -432,8 +460,8 @@ fn header(palette: &Palette) -> Div {
         )
 }
 
-/// The empty basket: what it is for and how to fill it.
-fn empty(palette: &Palette) -> Div {
+/// The empty basket: what it is for, how to fill it, and what the reclaimable folders hold.
+fn empty(reclaimable: u64, palette: &Palette) -> Div {
     div()
         .size_full()
         .flex()
@@ -445,5 +473,31 @@ fn empty(palette: &Palette) -> Div {
                 .text_size(TEXT_SM)
                 .text_color(palette.muted)
                 .child("Nothing marked. Mark a row with Space to collect it here. Nothing is removed until you apply the basket."),
+        )
+        .child(
+            div()
+                .mt(px(16.))
+                .mx(px(12.))
+                .pt(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .border_t_1()
+                .border_color(palette.hairline)
+                .child(parts::figure_line(
+                    "Reclaimable",
+                    format::size(reclaimable),
+                    palette,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(TEXT_SM)
+                        .text_color(palette.muted)
+                        .child(ui::kbd("⌘L", palette))
+                        .child("Reclaimable lens"),
+                ),
         )
 }

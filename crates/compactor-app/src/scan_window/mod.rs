@@ -51,7 +51,9 @@ use gpui::{
 };
 use gpui_component::Root;
 
+use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};
+use crate::basket::OpenTrash;
 use crate::reclaimable::{self, Reclaimable};
 use crate::theme::{self, BASKET_WIDTH, COLUMN_WIDTH, ROW_HEIGHT};
 use basket_slot::BasketSlot;
@@ -509,17 +511,31 @@ impl ScanWindow {
         self.set_size_mode(mode, cx);
     }
 
-    /// What the footer needs to pick its hints.
+    /// What the footer and the palette need to pick the actions that apply. Over the lens the
+    /// selection is the lens's row, which Enter shows in the columns.
     fn footer_selection(&self, tree: &Tree, window: &Window, cx: &App) -> actions::Selection {
-        let entry = self.selected_entry();
+        let lens = self.lens_open();
+        let entry = self.acting_entry();
+        let panel = self.basket().map(|panel| panel.read(cx));
+        let focus = if self.focus.is_focused(window) {
+            Focus::Columns
+        } else if panel.is_some_and(|panel| panel.is_focused(window)) {
+            Focus::Basket
+        } else {
+            Focus::Other
+        };
         actions::Selection {
             folder: entry.is_some_and(|id| {
-                navigation::opens(tree, id) && tree.children(id).next().is_some()
+                lens || navigation::opens(tree, id) && tree.children(id).next().is_some()
             }),
-            nested: self.navigator.active() > 0,
+            nested: !lens && self.navigator.active() > 0,
             entry: entry.is_some(),
-            basket: self.basket.is_filled(cx),
-            columns: self.focus.is_focused(window),
+            markable: entry
+                .zip(panel)
+                .is_some_and(|(id, panel)| panel.basket().toggles(tree, id)),
+            basket: panel.is_some_and(|panel| !panel.is_empty()),
+            access_hint: crate::access_hint::shows(self, cx),
+            focus,
         }
     }
 }
@@ -533,7 +549,7 @@ impl Render for ScanWindow {
         self.quick_look_follow();
         let palette = theme::palette(cx);
         let entity = cx.entity();
-        let (header, path_bar, mut selection) = {
+        let (header, path_bar, selection) = {
             let tree = self.scan.read();
             (
                 header::render(self, &tree, &palette),
@@ -542,13 +558,6 @@ impl Render for ScanWindow {
             )
         };
         let lens = reclaimable::overlay(self, &palette, cx);
-        if lens.is_some() {
-            // The column hints don't apply over the lens, which shows its own keys.
-            selection = actions::Selection {
-                basket: selection.basket,
-                ..actions::Selection::default()
-            };
-        }
 
         div()
             .size_full()
@@ -564,6 +573,10 @@ impl Render for ScanWindow {
             .on_action(cx.listener(Self::rescan_all))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::review_basket))
+            .on_action(cx.listener(Self::toggle_permanent))
+            .on_action(|_: &OpenTrash, _, _| crate::basket::open_trash())
+            .on_action(|_: &GrantFullDiskAccess, _, cx| crate::access_hint::grant(cx))
+            .on_action(|_: &HideAccessHint, _, cx| crate::access_hint::hide(cx))
             .on_action(cx.listener(Self::toggle_lens))
             .on_action(cx.listener(Self::show_rules))
             .on_action(cx.listener(Self::open_rules_file))

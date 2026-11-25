@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
+use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
+use crate::basket::{OpenTrash, TogglePermanent};
 use crate::reclaimable::{LENS, MarkAllReclaimable, OpenRulesFile, ShowBuiltinRules};
 
 actions!(
@@ -96,8 +98,25 @@ pub enum When {
     Nested,
     /// The selection is an entry of the scan, not the "Not accounted for" row.
     Entry,
+    /// Space marks or unmarks the selection: not a row inside a marked folder, not another
+    /// volume.
+    Markable,
     /// The basket holds items.
     Basket,
+    /// The window shows the Full Disk Access hint.
+    AccessHint,
+}
+
+/// Where the keyboard is. Hints of bindings in [`COLUMNS`] show only while the columns have it,
+/// and those in [`BASKET`] only while the basket has it, so a focused text field hides the
+/// single-letter keys.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Focus {
+    Columns,
+    Basket,
+    /// A text field, the lens or nothing.
+    #[default]
+    Other,
 }
 
 /// What the footer knows about the selection and the focus.
@@ -106,10 +125,10 @@ pub struct Selection {
     pub folder: bool,
     pub nested: bool,
     pub entry: bool,
+    pub markable: bool,
     pub basket: bool,
-    /// The columns have the keyboard. Hints of bindings in [`COLUMNS`] show only then, so a
-    /// focused text field hides the single-letter keys.
-    pub columns: bool,
+    pub access_hint: bool,
+    pub focus: Focus,
 }
 
 impl When {
@@ -119,7 +138,9 @@ impl When {
             When::Folder => selection.folder,
             When::Nested => selection.nested,
             When::Entry => selection.entry,
+            When::Markable => selection.markable,
             When::Basket => selection.basket,
+            When::AccessHint => selection.access_hint,
         }
     }
 }
@@ -175,7 +196,7 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["space"],
         context: Some(COLUMNS),
         label: "Mark for the basket",
-        hint: hint("Space", "Mark", When::Entry),
+        hint: hint("Space", "Mark", When::Markable),
     },
     Binding {
         action: new::<RescanSelected>,
@@ -183,6 +204,34 @@ pub const KEY_MAP: &[Binding] = &[
         context: Some(COLUMNS),
         label: "Rescan selection",
         hint: hint("R", "Rescan", When::Entry),
+    },
+    Binding {
+        action: new::<MoveDown>,
+        keys: &["down", "j"],
+        context: Some(BASKET),
+        label: "Move down in the basket",
+        hint: hint("↑↓", "Move", When::Always),
+    },
+    Binding {
+        action: new::<MoveUp>,
+        keys: &["up", "k"],
+        context: Some(BASKET),
+        label: "Move up in the basket",
+        hint: None,
+    },
+    Binding {
+        action: new::<ToggleMark>,
+        keys: &["space", "backspace"],
+        context: Some(BASKET),
+        label: "Unmark",
+        hint: hint("Space", "Unmark", When::Always),
+    },
+    Binding {
+        action: new::<FocusBasket>,
+        keys: &["b"],
+        context: Some(BASKET),
+        label: "Focus the columns",
+        hint: hint("B", "Columns", When::Always),
     },
     Binding {
         action: new::<ToggleSizeMode>,
@@ -206,39 +255,26 @@ pub const KEY_MAP: &[Binding] = &[
         hint: hint("B", "Basket", When::Basket),
     },
     Binding {
-        action: new::<FocusBasket>,
-        keys: &["b"],
-        context: Some(BASKET),
-        label: "Focus the columns",
-        hint: None,
-    },
-    Binding {
-        action: new::<MoveDown>,
-        keys: &["down", "j"],
-        context: Some(BASKET),
-        label: "Move down in the basket",
-        hint: None,
-    },
-    Binding {
-        action: new::<MoveUp>,
-        keys: &["up", "k"],
-        context: Some(BASKET),
-        label: "Move up in the basket",
-        hint: None,
-    },
-    Binding {
-        action: new::<ToggleMark>,
-        keys: &["space", "backspace"],
-        context: Some(BASKET),
-        label: "Unmark",
-        hint: None,
-    },
-    Binding {
         action: new::<ApplyBasket>,
         keys: &["cmd-enter"],
         context: Some(WINDOW),
         label: "Review and apply the basket",
         hint: hint("⌘↩", "Review", When::Basket),
+    },
+    // P in the preview; from the palette it switches the basket without opening it.
+    Binding {
+        action: new::<TogglePermanent>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Switch the basket between the Trash and delete for good",
+        hint: applies(When::Basket),
+    },
+    Binding {
+        action: new::<OpenTrash>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Open the Trash",
+        hint: None,
     },
     Binding {
         action: new::<RescanAll>,
@@ -317,7 +353,7 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Reclaimable lens",
         hint: hint("⌘L", "Reclaimable", When::Always),
     },
-    // Closes the palette or dialog, then the filter. Milestone 05 adds the lens after them.
+    // Closes the palette, find or go to path, then the lens, then the filter. See `dismiss`.
     Binding {
         action: new::<Dismiss>,
         keys: &["escape"],
@@ -381,6 +417,20 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Open rules file",
         hint: None,
     },
+    Binding {
+        action: new::<GrantFullDiskAccess>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Grant Full Disk Access",
+        hint: applies(When::AccessHint),
+    },
+    Binding {
+        action: new::<HideAccessHint>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Hide the Full Disk Access hint",
+        hint: applies(When::AccessHint),
+    },
 ];
 
 /// The key bindings of [`KEY_MAP`].
@@ -409,7 +459,11 @@ pub fn bind(cx: &mut App) {
 pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Footer> {
     KEY_MAP
         .iter()
-        .filter(move |binding| selection.columns || binding.context != Some(COLUMNS))
+        .filter(move |binding| match binding.context {
+            Some(COLUMNS) => selection.focus == Focus::Columns,
+            Some(BASKET) => selection.focus == Focus::Basket,
+            _ => true,
+        })
         .filter_map(|binding| binding.hint.as_ref())
         .filter(move |hint| hint.when.holds(selection))
         .filter_map(|hint| hint.footer.as_ref())
@@ -442,7 +496,7 @@ mod tests {
     fn footer_hints_follow_the_selection() {
         let labels = |selection| hints(selection).map(|hint| hint.label).collect::<Vec<_>>();
         let columns = Selection {
-            columns: true,
+            focus: Focus::Columns,
             ..Selection::default()
         };
         assert_eq!(
@@ -460,7 +514,8 @@ mod tests {
             folder: true,
             nested: true,
             entry: true,
-            columns: true,
+            markable: true,
+            focus: Focus::Columns,
             ..Selection::default()
         };
         assert_eq!(
@@ -479,17 +534,17 @@ mod tests {
                 "Reclaimable"
             ]
         );
-        let filled = Selection {
+        // A row inside a marked folder: Space does nothing there.
+        let covered = Selection {
             entry: true,
             basket: true,
-            columns: true,
+            focus: Focus::Columns,
             ..Selection::default()
         };
         assert_eq!(
-            labels(filled),
+            labels(covered),
             [
                 "Move",
-                "Mark",
                 "Rescan",
                 "Size mode",
                 "Commands",
@@ -501,9 +556,26 @@ mod tests {
                 "Reclaimable"
             ]
         );
+        let basket = Selection {
+            focus: Focus::Basket,
+            ..covered
+        };
+        assert_eq!(
+            labels(basket),
+            [
+                "Move",
+                "Unmark",
+                "Columns",
+                "Size mode",
+                "Commands",
+                "Review",
+                "Find",
+                "Reclaimable"
+            ]
+        );
         // A text field has the keyboard: no single-letter keys.
         let field = Selection {
-            columns: false,
+            focus: Focus::Other,
             ..nested_folder
         };
         assert_eq!(

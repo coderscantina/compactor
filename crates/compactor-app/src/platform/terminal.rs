@@ -3,12 +3,6 @@
 use std::path::Path;
 use std::process::Command;
 
-/// The terminal app to open folders in.
-// replaced by prefs at integration
-pub fn app() -> String {
-    "Terminal".into()
-}
-
 /// Opens `app` at `folder`. `open` returns once the app has the request, so it is waited for off
 /// the main thread; a failure goes to stderr.
 pub fn open(app: &str, folder: &Path) {

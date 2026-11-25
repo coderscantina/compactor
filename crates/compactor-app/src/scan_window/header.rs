@@ -105,6 +105,9 @@ fn figures(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
             pairs.push((format::size(total), mode_label));
             pairs.push((format::size(volume.free), "free"));
         }
+        // The scanner reads the volume shortly after the scan starts. Until then the window
+        // can't tell a volume from a folder, so it shows no figures rather than the wrong kind.
+        None if this.full_scan.is_some() => {}
         None => pairs.push((format::size(total), mode_label)),
     }
     // Figures that don't fit wrap onto a hidden second line, so a narrow window drops them whole

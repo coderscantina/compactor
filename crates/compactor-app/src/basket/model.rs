@@ -101,6 +101,20 @@ impl Basket {
         }
     }
 
+    /// Whether Space on the entry would mark or unmark it: it is marked, or it is neither the
+    /// root, another volume nor inside a marked folder.
+    pub fn toggles(&self, tree: &Tree, id: EntryId) -> bool {
+        if self.is_marked(id) {
+            return true;
+        }
+        let Some(entry) = tree.entry(id) else {
+            return false;
+        };
+        id != tree.root()
+            && entry.state() != State::OtherVolume
+            && tree.path(id).is_some_and(|path| !self.holds(&path))
+    }
+
     /// Space marks or unmarks an entry.
     pub fn toggle(&mut self, tree: &Tree, id: EntryId) -> Marked {
         match self.mark(tree, id, MarkOrigin::User) {
@@ -243,6 +257,18 @@ mod tests {
             .iter()
             .map(|item| item.path.to_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn space_toggles_neither_covered_rows_nor_other_volumes() {
+        let tree = sample();
+        let mut basket = Basket::default();
+        assert!(basket.toggles(&tree, id(&tree, "/r/a/one")));
+        assert!(!basket.toggles(&tree, id(&tree, "/r/mnt")));
+        basket.toggle(&tree, id(&tree, "/r/a"));
+        assert!(basket.toggles(&tree, id(&tree, "/r/a")));
+        assert!(!basket.toggles(&tree, id(&tree, "/r/a/one")));
+        assert_eq!(basket.toggle(&tree, id(&tree, "/r/a/one")), Marked::Covered);
     }
 
     #[test]
