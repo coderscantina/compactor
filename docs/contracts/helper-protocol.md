@@ -6,14 +6,16 @@ This contract owns what the root helper may do. It is the only part of Compactor
 
 - The helper is a launchd daemon inside the app bundle, registered with `SMAppService`. Nothing is registered at first launch.
 - The app offers it when a scan ends with blocked directories that Full Disk Access doesn't explain, or when a basket holds items the user can't remove. Enabling it shows one system admin prompt.
-- launchd starts the helper when the app connects and the helper exits when it has been idle for a short time.
+- launchd starts the helper when the app connects and the helper exits 10 seconds after its last request.
+- The plist sets a `SpawnConstraint` on the team id and the identifier `com.coderscantina.compactor.helper`, so launchd never runs another binary swapped into the bundle.
 - Settings has a switch that unregisters it. Deleting the app leaves nothing running.
 
 ## Trust
 
-- The helper accepts a connection only from a process whose code signature satisfies: identifier `com.coderscantina.compactor`, signed by the coderscantina Developer ID team. It checks this with the connection's audit token on every connection.
-- The app checks the helper's signature the same way before sending a request.
-- Every request carries absolute paths. The helper rejects relative paths and paths with `..`.
+- The helper accepts a connection only from a process whose code signature satisfies `identifier "com.coderscantina.compactor" and anchor apple generic and certificate leaf[subject.OU] = "3XA3ND2F7P"`, the coderscantina Developer ID team. It sets this requirement on every new connection before resuming it (`xpc_connection_set_peer_code_signing_requirement`), so XPC drops messages from any other process, and checks each message again by its audit token (`SecCodeCreateWithXPCMessage`, `SecCodeCheckValidity`) before reading it. A failed check cancels the connection.
+- The app checks the helper the same way, with the identifier `com.coderscantina.compactor.helper`: the requirement on its connection and the audit token of each reply.
+- The team id is one constant in `crates/compactor-helper/src/trust.rs`, repeated in the helper's plist.
+- Every request carries absolute paths. The helper rejects relative paths and paths with `.`, `..` or empty components.
 
 ## Requests
 
@@ -21,17 +23,36 @@ This contract owns what the root helper may do. It is the only part of Compactor
 
 Input: one absolute directory path. Output: the same per-entry attributes the scanner reads itself (name, kind, both sizes, link count, file id, device), for that one directory, not recursive. The scanner calls it for each blocked directory and walks on from there.
 
-It reads metadata only. It never returns file contents.
+It reads metadata only. It never returns file contents. The directory is opened from `/` one component at a time without following symlinks, so a path through a symlink is refused.
 
 ### Delete
 
 Input: a list of absolute paths that the user applied in the basket. Output: per path, removed or the error.
 
 - Deleting through the helper is always permanent. The basket preview says so for these items.
-- The helper refuses the volume root, anything under `/System`, `/usr` (except `/usr/local`), `/bin`, `/sbin`, `/private/var/db`, `/Library/Apple`, and the app bundle of the caller. Milestone 08 completes the list and tests it.
-- It does not follow symlinks: a symlink is removed as a link, and a directory is walked with no-follow opens so a swapped link can't redirect the delete.
-- It stays on the volume of each path.
+- The parent directory is opened from `/` one component at a time with `O_NOFOLLOW | O_DIRECTORY`. A symlink anywhere in the path refuses the delete.
+- The refused list is checked twice: by spelling, ignoring ASCII case, before anything is opened, and by device and inode of `/`, every directory on the way and the target after the walk. The second check catches every other spelling the file system accepts: firmlinks such as `/System/Volumes/Data/Users`, Unicode case folding such as `/ſystem`, normalization.
+- It does not follow symlinks: a symlink is removed as a link, and a directory is walked with no-follow opens so a swapped link can't redirect the delete. Each child directory must still have the device and inode the listing reported, or it is left and reported.
+- It stays on the volume of each path: a child on another device or with a mount status is left and reported, and a target that is a mount point is refused.
+- It goes on past a failed entry and reports the first failure for the path.
+
+### Refused paths
+
+A tree refuses itself and everything in it. An "itself" entry refuses only that path; its contents may go unless a tree covers them. Every ancestor of an entry of either kind is refused itself.
+
+| Kind | Paths |
+| --- | --- |
+| Tree | `/System` (and with it every `/System/Volumes/Data/...` spelling), `/usr` except inside `/usr/local`, `/bin`, `/sbin`, `/private/var/db`, `/var/db`, `/Library/Apple`, `/private/etc`, `/etc`, `/cores`, `/dev`, the calling app's bundle, the helper's own bundle |
+| Itself | `/`, `/Applications`, `/Users`, `/Library`, `/private`, `/Volumes`, `/usr/local`, `/private/var`, `/var`, `/private/tmp`, `/tmp`, `/opt`, every home directory the directory services list, every directory right inside `/Users`, every mount point `getmntinfo` lists |
+
+The list is built for each delete request, so a volume mounted or a user added since the helper started counts. The calling app's bundle comes from its code signature, not from the request.
+
+### Limits
+
+A request body is at most 4 MB, a delete at most 4096 paths, a path at most 16 KB. A body that doesn't decode within these limits gets a "malformed" reply. The app waits 30 seconds for a directory and 15 minutes for one delete before it reports the helper as not answering.
 
 ## Versioning
 
 App and helper ship in one bundle and are updated together. A request carries a protocol version, and a helper that sees a version it doesn't know answers with an error that makes the app offer to re-register it.
+
+A message is an XPC dictionary with `version` (uint64, now 1) and `body` (data). The body is a tag byte and the fields in order: integers little endian, a byte string as a `u32` length and its bytes, a list as a `u32` count and its items. `crates/compactor-helper/src/protocol.rs` owns the encoding.
