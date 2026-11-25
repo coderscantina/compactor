@@ -19,6 +19,8 @@ gpui = { workspace = true }
 # font-kit: without it gpui renders no text on macOS.
 gpui-platform = { workspace = true, features = ["font-kit"] }
 gpui-component = { workspace = true }
+# Grapheme boundaries for the cursor in the text field. The version gpui already builds.
+unicode-segmentation = "1"
 # Carries scan events from the scanner's thread into gpui. The version gpui already builds.
 async-channel = "2.5"
 # localtime_r and strftime for the modified date in the path bar.

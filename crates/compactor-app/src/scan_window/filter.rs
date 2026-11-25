@@ -8,22 +8,24 @@
 
 use compactor_scan::EntryId;
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
+    Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::ScanWindow;
 use super::overlay;
-use crate::actions::{ApplyBasket, CopyPath, FilterColumn};
-use crate::theme::{self, Palette as Colors, ROW_HEIGHT};
+use crate::actions::FilterColumn;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::{Palette as Colors, ROW_HEIGHT};
 use crate::ui;
 
 /// The bar at the bottom of a filtered column.
 pub(super) const BAR_HEIGHT: gpui::Pixels = ROW_HEIGHT;
+/// The field in the bar, which leaves room for its focus ring.
+const FIELD_HEIGHT: gpui::Pixels = px(24.);
 
 pub(super) struct FilterField {
-    input: Entity<InputState>,
+    input: Entity<TextField>,
     /// The folder of the column it filters.
     dir: EntryId,
     _field: Subscription,
@@ -42,7 +44,13 @@ impl ScanWindow {
             Some(field) if field.dir == dir => field.input.clone(),
             _ => {
                 let value = column.filter().unwrap_or_default().to_string();
-                let (input, field) = overlay::field("Filter", &value, window, cx);
+                let input = cx.new(|cx| {
+                    TextField::new("Filter", window, cx)
+                        .with_value(&value)
+                        .bordered()
+                        .height(FIELD_HEIGHT)
+                });
+                let field = overlay::watch(&input, window, cx);
                 self.filter = Some(FilterField {
                     input: input.clone(),
                     dir,
@@ -58,8 +66,8 @@ impl ScanWindow {
     /// Handles the filter field's events. `false` when `input` is another field.
     pub(super) fn filter_field_event(
         &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
+        input: &Entity<TextField>,
+        event: &TextFieldEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -71,18 +79,18 @@ impl ScanWindow {
         }
         let text = overlay::text(input, cx);
         match event {
-            InputEvent::Change if self.navigator.active_column().dir() == field.dir => {
+            TextFieldEvent::Change if self.navigator.active_column().dir() == field.dir => {
                 self.navigator.set_filter(&self.scan.read(), Some(&text));
                 self.after_move(cx);
             }
-            InputEvent::PressEnter { .. } => {
+            TextFieldEvent::Submit => {
                 if text.is_empty() {
                     self.filter = None;
                 }
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
-            InputEvent::Blur if text.is_empty() => {
+            TextFieldEvent::Blur if text.is_empty() => {
                 self.filter = None;
                 cx.notify();
             }
@@ -125,9 +133,10 @@ pub(super) fn render(this: &ScanWindow, colors: &Colors) -> Vec<AnyElement> {
                 return None;
             }
             let content = match live {
-                Some(field) => Input::new(&field.input)
-                    .h(px(26.))
-                    .text_size(theme::TEXT_BASE)
+                Some(field) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field.input.clone())
                     .into_any_element(),
                 None => div()
                     .flex_1()
@@ -151,8 +160,6 @@ pub(super) fn render(this: &ScanWindow, colors: &Colors) -> Vec<AnyElement> {
                     .bg(colors.raised)
                     .border_t_1()
                     .border_color(colors.hairline)
-                    .on_action(|_: &CopyPath, _, _| {})
-                    .on_action(|_: &ApplyBasket, _, _| {})
                     .child(ui::kbd("/", colors))
                     .child(content)
                     .into_any_element(),

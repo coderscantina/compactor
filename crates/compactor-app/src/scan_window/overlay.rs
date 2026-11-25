@@ -5,24 +5,20 @@
 //! The card is not inside the columns' key context, so single-letter keys type into its field.
 //! Up, Down and Enter in the field move and choose in the list, Tab is the tool's to take.
 //!
-//! A text field passes Cmd+C without a text selection and Cmd+Enter on to the window, where
-//! they would copy the selection's path and apply the basket. The card and the filter bar stop
-//! both, so in a field they only copy text and submit the field.
+//! A text field owns Cmd+C and Cmd+Enter, which would copy the selection's path and apply the
+//! basket in the columns. In a field they only copy text and submit the field.
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Styled, Subscription, Window, div, prelude::FluentBuilder,
     px,
 };
-use gpui_component::input::{
-    IndentInline, Input, InputEvent, InputState, MoveDown as FieldDown, MoveUp as FieldUp,
-};
 
 use super::ScanWindow;
 use super::find::Find;
 use super::goto::GoTo;
 use super::palette::Palette;
-use crate::actions::{ApplyBasket, CopyPath};
+use crate::text_field::{FieldTab, MoveDown, MoveUp, TextField, TextFieldEvent};
 use crate::theme::{self, TEXT_SM, TITLE_BAR_HEIGHT};
 
 pub(super) enum Kind {
@@ -44,27 +40,31 @@ const WIDTH: Pixels = px(560.);
 /// The field row on top of the card.
 pub(super) const FIELD_HEIGHT: Pixels = px(44.);
 
-/// A text field for an overlay or the filter, its events routed to [`ScanWindow::field_event`].
+/// A text field for an overlay, its events routed to [`ScanWindow::field_event`].
 pub(super) fn field(
     placeholder: &'static str,
     value: &str,
     window: &mut Window,
     cx: &mut Context<ScanWindow>,
-) -> (Entity<InputState>, Subscription) {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-    if !value.is_empty() {
-        input.update(cx, |input, cx| {
-            input.set_value(value.to_string(), window, cx)
-        });
-    }
-    let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-        this.field_event(input, event, window, cx);
-    });
+) -> (Entity<TextField>, Subscription) {
+    let input = cx.new(|cx| TextField::new(placeholder, window, cx).with_value(value));
+    let subscription = watch(&input, window, cx);
     (input, subscription)
 }
 
-pub(super) fn text(input: &Entity<InputState>, cx: &App) -> String {
-    input.read(cx).value().to_string()
+/// Routes a field's events to [`ScanWindow::field_event`].
+pub(super) fn watch(
+    input: &Entity<TextField>,
+    window: &mut Window,
+    cx: &mut Context<ScanWindow>,
+) -> Subscription {
+    cx.subscribe_in(input, window, |this, input, event, window, cx| {
+        this.field_event(input, event, window, cx);
+    })
+}
+
+pub(super) fn text(input: &Entity<TextField>, cx: &App) -> String {
+    input.read(cx).text().to_string()
 }
 
 impl ScanWindow {
@@ -105,11 +105,11 @@ impl ScanWindow {
         cx.notify();
     }
 
-    /// Text changes and Enter in any field of the window.
+    /// Text changes, Enter and blur in any field of the window.
     fn field_event(
         &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
+        input: &Entity<TextField>,
+        event: &TextFieldEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -120,7 +120,7 @@ impl ScanWindow {
             return;
         };
         match event {
-            InputEvent::Change => {
+            TextFieldEvent::Change => {
                 let now = text(input, cx);
                 if now == overlay.text {
                     return;
@@ -132,7 +132,7 @@ impl ScanWindow {
                     Kind::GoTo(goto) => goto.edited(),
                 }
             }
-            InputEvent::PressEnter { .. } => match &overlay.kind {
+            TextFieldEvent::Submit => match &overlay.kind {
                 Kind::Palette(_) => self.run_palette_selection(window, cx),
                 Kind::Find(_) => self.jump_to_find_selection(window, cx),
                 Kind::GoTo(_) => self.go_to_typed_path(window, cx),
@@ -197,15 +197,15 @@ pub(super) fn render(
         .shadow_lg()
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .capture_action(cx.listener(|this, _: &FieldUp, _, cx| {
+        .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
             this.overlay_move(-1, cx);
             cx.stop_propagation();
         }))
-        .capture_action(cx.listener(|this, _: &FieldDown, _, cx| {
+        .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
             this.overlay_move(1, cx);
             cx.stop_propagation();
         }))
-        .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+        .capture_action(cx.listener(|this, _: &FieldTab, window, cx| {
             if let Some(Overlay {
                 kind: Kind::GoTo(_),
                 ..
@@ -215,8 +215,6 @@ pub(super) fn render(
             }
             cx.stop_propagation();
         }))
-        .on_action(|_: &CopyPath, _, _| {})
-        .on_action(|_: &ApplyBasket, _, _| {})
         .child(
             div()
                 .h(FIELD_HEIGHT)
@@ -227,11 +225,7 @@ pub(super) fn render(
                 .when(body.is_some(), |row| {
                     row.border_b_1().border_color(colors.hairline)
                 })
-                .child(
-                    Input::new(input)
-                        .appearance(false)
-                        .text_size(theme::TEXT_BASE),
-                ),
+                .child(input.clone()),
         )
         .children(body);
     Some(

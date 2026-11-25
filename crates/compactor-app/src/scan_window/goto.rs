@@ -5,12 +5,12 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use crate::text_field::TextField;
 use compactor_scan::{EntryId, Tree};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Styled, Subscription, Window,
     div, px,
 };
-use gpui_component::input::InputState;
 
 use super::ScanWindow;
 use super::navigation;
@@ -215,7 +215,7 @@ fn home() -> PathBuf {
 const CANDIDATES: usize = 8;
 
 pub(super) struct GoTo {
-    pub(super) input: Entity<InputState>,
+    pub(super) input: Entity<TextField>,
     error: Option<String>,
     candidates: Vec<Candidate>,
     _field: Subscription,
@@ -331,7 +331,9 @@ impl ScanWindow {
                 goto.error = None;
                 goto.candidates = completion.candidates;
                 if completion.text != text {
-                    input.update(cx, |input, cx| input.set_value(completion.text, window, cx));
+                    input.update(cx, |input, cx| {
+                        input.set_value(&completion.text, window, cx)
+                    });
                 }
             }
             None => goto.error = Some("No name in the scan starts like that".into()),

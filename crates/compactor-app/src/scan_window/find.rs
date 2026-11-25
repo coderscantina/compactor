@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::text_field::TextField;
 use compactor_scan::{EntryId, SizeMode, Tree};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Pixels, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
-use gpui_component::input::InputState;
 
 use super::ScanWindow;
 use super::overlay::{self, Kind, Overlay};
@@ -182,7 +182,7 @@ fn search_range(
 }
 
 pub(super) struct Find {
-    pub(super) input: Entity<InputState>,
+    pub(super) input: Entity<TextField>,
     snapshot: Option<Arc<Snapshot>>,
     _snapshots: Task<()>,
     search: Option<Task<()>>,

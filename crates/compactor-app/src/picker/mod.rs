@@ -18,11 +18,11 @@ use gpui::{
     WindowOptions, actions, div, point, prelude::FluentBuilder, px, relative, size,
 };
 use gpui_component::Root;
-use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::material;
 use crate::platform::volumes::{self, MountedVolume};
 use crate::prefs::{self, Recent};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, FOOTER_HEIGHT, HEADER_HEIGHT, Palette, TEXT_SM, TRAFFIC_LIGHTS};
 use crate::ui;
 
@@ -35,8 +35,8 @@ const HEIGHT: f32 = 540.;
 /// How often the volume list is read while the picker is open.
 const VOLUME_POLL: Duration = Duration::from_secs(2);
 
-/// Binds the picker's keys. Call once at startup, after gpui-component's own bindings, so Tab
-/// in the path field moves focus instead of indenting.
+/// Binds the picker's keys. Call once at startup, after the text field's, so Tab
+/// in the path field moves focus instead of completing.
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", Previous, Some(LIST)),
@@ -51,7 +51,7 @@ pub fn bind(cx: &mut App) {
 /// Binds Tab and Shift+Tab to move between the tab stops of windows in `context`, also out of a
 /// text field.
 pub fn bind_focus_keys(context: &str, cx: &mut App) {
-    let field = format!("{context} > Input");
+    let field = format!("{context} > {}", crate::text_field::CONTEXT);
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, Some(context)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(context)),
@@ -111,7 +111,7 @@ pub struct Picker {
     /// The selected row's path, so the selection stays put when a volume comes or goes.
     selected: Option<PathBuf>,
     list_focus: FocusHandle,
-    field: Entity<InputState>,
+    field: Entity<TextField>,
     /// Why the last scan didn't start, and the field's text at that time.
     error: Option<(SharedString, SharedString)>,
     scroll: ScrollHandle,
@@ -122,21 +122,24 @@ pub struct Picker {
 
 impl Picker {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Path to scan, such as ~/Development")
-        });
+        let field = cx
+            .new(|cx| TextField::new("Path to scan, such as ~/Development", window, cx).bordered());
         let field_events =
             cx.subscribe_in(
                 &field,
                 window,
                 |this, field, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        let typed = field.read(cx).value();
-                        this.scan(&expand(&typed), window, cx);
+                    TextFieldEvent::Submit => {
+                        let typed = field.read(cx).text();
+                        this.scan(&expand(typed), window, cx);
                     }
-                    InputEvent::Change => {
-                        let typed = field.read(cx).value();
-                        if this.error.take_if(|(then, _)| *then != typed).is_some() {
+                    TextFieldEvent::Change => {
+                        let typed = field.read(cx).text();
+                        if this
+                            .error
+                            .take_if(|(then, _)| then.as_ref() != typed)
+                            .is_some()
+                        {
                             cx.notify();
                         }
                     }
@@ -230,10 +233,13 @@ impl Picker {
 
     /// Scans `path`, or says why not under the list.
     fn scan(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.field.read(cx).value();
-        self.error = crate::scan(path, cx)
-            .err()
-            .map(|error| (typed, format!("{}: {}", tilde(path), reason(&error)).into()));
+        let typed = self.field.read(cx).text().to_owned();
+        self.error = crate::scan(path, cx).err().map(|error| {
+            (
+                typed.into(),
+                format!("{}: {}", tilde(path), reason(&error)).into(),
+            )
+        });
         cx.notify();
     }
 
@@ -260,7 +266,7 @@ impl Picker {
         format!(
             "picker volumes={} focus={focus} field={} error={} selected={selected}",
             volumes.join(","),
-            self.field.read(cx).value(),
+            self.field.read(cx).text(),
             self.error.as_ref().map_or("", |(_, error)| error),
         )
     }
@@ -363,7 +369,7 @@ impl Render for Picker {
                     .items_center()
                     .pl(TRAFFIC_LIGHTS)
                     .pr(px(12.))
-                    .child(div().flex_1().child(Input::new(&self.field))),
+                    .child(div().flex_1().child(self.field.clone())),
             )
             .child(
                 div()

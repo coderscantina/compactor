@@ -20,6 +20,7 @@ pub mod prefs;
 pub mod reclaimable;
 pub mod scan_window;
 pub mod settings;
+pub mod text_field;
 pub mod theme;
 pub mod ui;
 
@@ -46,6 +47,7 @@ pub fn run(folders: Vec<PathBuf>) {
             let (appearance, accent) = (prefs::get(cx).appearance, prefs::get(cx).accent);
             theme::set_appearance(appearance, cx);
             theme::set_accent(accent, cx);
+            text_field::bind(cx);
             actions::bind(cx);
             picker::bind(cx);
             settings::bind(cx);

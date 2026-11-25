@@ -17,10 +17,10 @@ use gpui::{
     WindowBounds, WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::Root;
-use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::picker::{self, Confirm, FocusNext, FocusPrevious, Next, Previous};
 use crate::prefs::{self, Prefs};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{
     self, AccentPreset, Appearance, HEADER_HEIGHT, Palette, RADIUS, TEXT_SM, TRAFFIC_LIGHTS,
 };
@@ -119,7 +119,7 @@ const SIZE_MODES: [(SizeMode, &str); 2] = [
 
 pub struct Settings {
     focus: [(Control, FocusHandle); 5],
-    terminal: Entity<InputState>,
+    terminal: Entity<TextField>,
     _terminal: Subscription,
     _appearance: Subscription,
 }
@@ -128,13 +128,13 @@ impl Settings {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let current = prefs::terminal_app(cx).to_owned();
         let terminal = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("Terminal");
-            state.set_value(current, window, cx);
-            state
+            TextField::new("Terminal", window, cx)
+                .with_value(current)
+                .bordered()
         });
         let terminal_events = cx.subscribe(&terminal, |_, field, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let name = field.read(cx).value().trim().to_owned();
+            if matches!(event, TextFieldEvent::Change) {
+                let name = field.read(cx).text().trim().to_owned();
                 prefs::update(cx, |prefs| {
                     prefs.terminal = if name.is_empty() {
                         Prefs::default().terminal
@@ -355,7 +355,7 @@ impl Render for Settings {
                     ))
                     .child(row(
                         "Terminal app",
-                        div().w(px(220.)).child(Input::new(&self.terminal)),
+                        div().w(px(220.)).child(self.terminal.clone()),
                         &palette,
                     ))
                     .child(row(
