@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 libc = { workspace = true }
+toml_edit = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

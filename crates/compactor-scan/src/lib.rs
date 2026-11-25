@@ -12,7 +12,10 @@ mod tree;
 mod volume;
 mod walk;
 
+pub mod rules;
+
 pub use builder::TreeBuilder;
+pub use rules::{Rule, RuleSet, RulesError};
 pub use scan::{Event, JobId, Outcome, Scan, ScanOptions};
 pub use source::{DirSource, RawEntry};
 pub use tree::{Entry, EntryId, Kind, RuleId, SizeMode, Sizes, State, Tree};

@@ -1,0 +1,88 @@
+# Built-in reclaimable rules, in the public format of docs/contracts/rules.md.
+# Each rule has a comment on why deleting the folder is safe.
+
+# `npm install`, `pnpm install` or `bun install` restores it from the lockfile.
+[[rule]]
+label   = "Node modules"
+match   = "node_modules"
+sibling = "package.json"
+
+# `cargo build` recreates build output.
+[[rule]]
+label   = "Rust build output"
+match   = "target"
+sibling = "Cargo.toml"
+
+# Xcode rebuilds derived data and indexes on the next build.
+[[rule]]
+label = "Xcode derived data"
+match = "~/Library/Developer/Xcode/DerivedData"
+
+# Xcode copies the symbols again the next time the device connects.
+[[rule]]
+label = "Xcode device support"
+match = "~/Library/Developer/Xcode/iOS DeviceSupport"
+
+# Simulator caches are rebuilt on demand, simulators and their data live elsewhere.
+[[rule]]
+label = "Simulator caches"
+match = "~/Library/Developer/CoreSimulator/Caches"
+
+# Cargo downloads crates again from the registry when a build needs them.
+[[rule]]
+label = "Cargo registry cache"
+match = "~/.cargo/registry"
+
+# npm refills its content-addressed cache on the next install.
+[[rule]]
+label = "npm cache"
+match = "~/.npm/_cacache"
+
+# pnpm fetches missing packages again on the next install.
+[[rule]]
+label = "pnpm store"
+match = "~/Library/pnpm/store"
+
+# Bun downloads packages again on the next install.
+[[rule]]
+label = "Bun cache"
+match = "~/.bun/install/cache"
+
+# Homebrew downloads bottles and sources again when a formula needs them.
+[[rule]]
+label = "Homebrew cache"
+match = "~/Library/Caches/Homebrew"
+
+# Gradle downloads dependencies and rebuilds its caches on the next build.
+[[rule]]
+label = "Gradle caches"
+match = "~/.gradle/caches"
+
+# `nuxt dev` and `nuxt build` generate it again.
+[[rule]]
+label   = "Nuxt build output"
+match   = ".nuxt"
+sibling = "package.json"
+
+# `next dev` and `next build` generate it again.
+[[rule]]
+label   = "Next build output"
+match   = ".next"
+sibling = "package.json"
+
+# Python writes bytecode caches again on the next import.
+[[rule]]
+label = "Python bytecode cache"
+match = "__pycache__"
+
+# `python -m venv` plus a package install rebuilds it. It needs network access, like node_modules.
+# No sibling: projects declare dependencies in pyproject.toml, requirements.txt or setup.py.
+[[rule]]
+label = "Python virtual environment"
+match = ".venv"
+
+# `composer install` restores it from composer.lock.
+[[rule]]
+label   = "Composer vendor"
+match   = "vendor"
+sibling = "composer.json"

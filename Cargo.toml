@@ -19,6 +19,8 @@ gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14" }
 gpui-component = "=0.11.0"
 libc = "0.2"
 tempfile = "3"
+# Parser with spans for line-numbered rule errors. Without default features it skips the serializer and serde.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 [profile.release]
 debug = "line-tables-only"
