@@ -5,12 +5,12 @@
 
 use std::sync::LazyLock;
 
+use crate::text_field::TextField;
 use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, KeyContext, ParentElement,
     Pixels, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::input::InputState;
 
 use super::ScanWindow;
 use super::overlay::{self, Kind};
@@ -46,7 +46,7 @@ struct Command {
 }
 
 pub(super) struct Palette {
-    pub(super) input: Entity<InputState>,
+    pub(super) input: Entity<TextField>,
     commands: Vec<Command>,
     /// Indices into `commands` that match the query, best first.
     shown: Vec<usize>,
