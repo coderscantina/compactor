@@ -368,11 +368,11 @@ impl BasketPanel {
                                             .child("Delete"),
                                     )
                                 })
-                                .child(
-                                    ui::figure(format::size(item.sizes.get(self.mode)))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.strong),
-                                ),
+                                .child(ui::row_size(
+                                    format::size(item.sizes.get(self.mode)),
+                                    background.is_some(),
+                                    &palette,
+                                )),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select(index, cx);

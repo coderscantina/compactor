@@ -452,11 +452,11 @@ impl Row {
                             .text_color(muted)
                             .child(self.parent),
                     )
-                    .child(
-                        ui::figure(format::size(self.size))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.strong),
-                    )
+                    .child(ui::row_size(
+                        format::size(self.size),
+                        self.selected && self.focused,
+                        palette,
+                    ))
                     .child(
                         div()
                             .absolute()

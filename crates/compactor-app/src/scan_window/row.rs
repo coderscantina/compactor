@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use compactor_scan::{Entry, State};
 use gpui::{
-    App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
-    Styled, div, prelude::FluentBuilder, px, relative,
+    App, Div, Hsla, InteractiveElement, ParentElement, Pixels, SharedString, Stateful, Styled, div,
+    prelude::FluentBuilder, px, relative,
 };
 
 use crate::format;
@@ -98,15 +98,14 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
     };
     let sized = matches!(row.state, State::Ok | State::Linked);
     let size = if sized {
-        ui::figure(format::size(row.size))
-            .text_color(if row.busy || row.synthetic || row.state == State::Linked {
-                muted
-            } else {
-                palette.strong.into()
-            })
-            .font_weight(FontWeight::MEDIUM)
+        let size = ui::row_size(format::size(row.size), row.selected && row.focused, palette);
+        if row.busy || row.synthetic || row.state == State::Linked {
+            size.text_color(muted)
+        } else {
+            size
+        }
     } else {
-        ui::figure("–").text_color(faint)
+        ui::row_size("–", false, palette).text_color(faint)
     };
     let bar = if row.synthetic {
         palette.faint

@@ -34,6 +34,26 @@ pub fn figure(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A 13 px figure's baseline sits closer to its line box's centre than a 15 px name's: gpui
+/// puts the baseline `(ascent - descent) / 2` below the centre, 0.35 em for Geist (ascent 0.92,
+/// descent 0.22). This moves a row size down by the difference, so it shares the name's baseline.
+const ROW_SIZE_SHIFT: Pixels = px((15. - 13.) * 0.35);
+
+/// The size at the right of a list row (columns, lens, find, basket): 13 px regular tabular
+/// figures in the quiet figure ink, on the name's baseline. The selected row's is one step
+/// stronger, never bold.
+pub fn row_size(text: impl Into<SharedString>, selected: bool, palette: &Palette) -> Div {
+    figure(text)
+        .relative()
+        .top(ROW_SIZE_SHIFT)
+        .text_size(TEXT_SM)
+        .text_color(if selected {
+            palette.text
+        } else {
+            palette.figure
+        })
+}
+
 /// A keyboard hint such as `R` or `⌘I`.
 pub fn kbd(keys: &'static str, palette: &Palette) -> Div {
     // Geist has no key symbols such as ⌘; the system font draws them.

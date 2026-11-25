@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use compactor_scan::{EntryId, SizeMode, Tree};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::input::InputState;
@@ -393,11 +393,11 @@ impl Find {
                                 .text_ellipsis_start()
                                 .child(parent),
                         )
-                        .child(
-                            ui::figure(format::size(entry.size(mode)))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors.strong),
-                        )
+                        .child(ui::row_size(
+                            format::size(entry.size(mode)),
+                            selected,
+                            &colors,
+                        ))
                         .into_any_element()
                 })
                 .collect()

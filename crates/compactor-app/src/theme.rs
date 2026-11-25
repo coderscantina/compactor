@@ -37,8 +37,11 @@ pub struct Palette {
     /// Dividers between columns and around panels.
     pub hairline: Rgba,
     pub text: Rgba,
-    /// Sizes and the selected row's name.
+    /// The selected row's name and figures that lead, such as a panel's total.
     pub strong: Rgba,
+    /// Sizes at the right of a list row: quieter than the names, so a column of sizes doesn't
+    /// outshout them.
+    pub figure: Rgba,
     /// Labels, quiet states, secondary figures.
     pub muted: Rgba,
     /// Empty cells and disabled text.
@@ -153,6 +156,7 @@ impl Palette {
                 hairline: hex(0x23262b),
                 text: hex(0xdfe3e8),
                 strong: hex(0xf6f7f9),
+                figure: hex(0xb4bbc5),
                 muted: hex(0x8d95a1),
                 faint: hex(0x4d535c),
                 selection: hex(0x2a2e35),
@@ -172,6 +176,7 @@ impl Palette {
                 hairline: hex(0xdfe2e6),
                 text: hex(0x24282e),
                 strong: hex(0x0b0d10),
+                figure: hex(0x414852),
                 muted: hex(0x5d6570),
                 faint: hex(0xa8afb8),
                 selection: hex(0xdfe3e8),
@@ -414,6 +419,7 @@ mod tests {
                     for (name, ink) in [
                         ("text", p.text),
                         ("strong", p.strong),
+                        ("figure", p.figure),
                         ("muted", p.muted),
                         ("danger", p.danger),
                     ] {
@@ -421,6 +427,13 @@ mod tests {
                         assert!(ratio >= 4.5, "{name} on {surface:?} in {mode:?}: {ratio}");
                     }
                 }
+                // Row sizes sit between the names and the muted labels.
+                let on_canvas = |ink| contrast(ink, p.canvas);
+                assert!(
+                    on_canvas(p.muted) < on_canvas(p.figure)
+                        && on_canvas(p.figure) < on_canvas(p.text),
+                    "figure ink in {mode:?}"
+                );
                 // Bars are graphics: 3:1 against the rows they sit in.
                 for surface in [p.canvas, p.selection] {
                     let ratio = contrast(p.accent.bar, surface);
