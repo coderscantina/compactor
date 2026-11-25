@@ -1,0 +1,563 @@
+//! The scan window: header, size-sorted columns with the basket panel on the right, path bar and
+//! key footer, for one scan.
+//!
+//! [`ScanWindow`] is the one entity of the window. Later milestones call its public methods
+//! instead of reaching into its parts:
+//!
+//! - the scan: [`ScanWindow::scan`], [`ScanWindow::scan_mut`], [`ScanWindow::rescan`] and
+//!   [`ScanWindow::tree_changed`] after changing the tree, for example after a delete;
+//! - the selection: [`ScanWindow::selected`], [`ScanWindow::selected_entry`],
+//!   [`ScanWindow::selection_path`], [`ScanWindow::navigator`], [`ScanWindow::navigate_to`];
+//! - sizes: [`ScanWindow::size_mode`], [`ScanWindow::set_size_mode`];
+//! - rows: [`ScanWindow::add_decorator`] marks rows without editing the row element;
+//! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right;
+//! - focus: [`ScanWindow::columns_focus`].
+//!
+//! Scan events arrive from the scanner's thread through a channel and only mark the window
+//! dirty. The next frame applies them once, reading the tree for that frame only, and re-sorts
+//! the columns at most twice a second while a scan runs.
+
+mod basket_slot;
+mod columns;
+mod footer;
+mod header;
+pub mod navigation;
+mod path_bar;
+pub mod row;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Tree};
+use gpui::{
+    AnyView, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Styled,
+    Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, div, point, px, size,
+};
+use gpui_component::Root;
+
+use crate::actions::{self, *};
+use crate::theme::{self, BASKET_WIDTH, COLUMN_WIDTH, ROW_HEIGHT};
+use basket_slot::BasketSlot;
+pub use navigation::{Navigator, Row};
+pub use row::{Decoration, Decorator, Tag};
+
+/// While a scan runs, a column is sorted again at most this often.
+const RESORT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Starts a scan of `path` and opens its window.
+pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
+    let (sender, events) = async_channel::unbounded();
+    let (scan, job) = Scan::start(path, ScanOptions::default(), move |event| {
+        // The window may already be closed; then nobody listens.
+        let _ = sender.try_send(event);
+    })?;
+    let title = target_name(&scan.read());
+    let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(720.), px(420.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.clone()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(18.))),
+            }),
+            // An unfocused window otherwise drops to 30 fps while its scan streams in.
+            inactive_frame_interval: None,
+            ..Default::default()
+        },
+        |window, cx| {
+            let view = cx.new(|cx| ScanWindow::new(scan, job, events, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(())
+}
+
+/// The root's name as the header and the window title show it: the folder's name, or the path
+/// for `/`.
+fn target_name(tree: &Tree) -> SharedString {
+    let root = tree.path(tree.root()).unwrap_or_default();
+    root.file_name()
+        .map_or_else(
+            || root.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+        .into()
+}
+
+pub struct ScanWindow {
+    scan: Scan,
+    navigator: Navigator,
+    /// Running jobs and what each rescans.
+    jobs: HashMap<JobId, EntryId>,
+    /// The running full scan, of the root.
+    full_scan: Option<JobId>,
+    started: Instant,
+    finished: Option<Duration>,
+    /// Scan events arrived since the last frame.
+    dirty: bool,
+    /// Re-sort on the next frame, not waiting for the interval.
+    resort_due: bool,
+    last_sort: Instant,
+    /// One scroll handle per column, keyed by the column's folder.
+    lists: Vec<(EntryId, UniformListScrollHandle)>,
+    columns_scroll: ScrollHandle,
+    /// The column count, focused column and window size the scroll positions were last set for.
+    strip: Option<(usize, usize, Size<Pixels>)>,
+    focus: FocusHandle,
+    decorators: Vec<Decorator>,
+    basket: BasketSlot,
+    detail: path_bar::Detail,
+    _events: Task<()>,
+    _appearance: Subscription,
+}
+
+impl ScanWindow {
+    fn new(
+        scan: Scan,
+        job: JobId,
+        events: async_channel::Receiver<Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let navigator = Navigator::new(&scan.read(), SizeMode::Disk);
+        let root = scan.read().root();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let pump = cx.spawn(async move |this, cx| {
+            while let Ok(first) = events.recv().await {
+                let mut batch = vec![first];
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                if this
+                    .update(cx, |this, cx| this.on_events(&batch, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            theme::system_changed(window.appearance(), cx);
+        });
+        theme::system_changed(window.appearance(), cx);
+        let mut this = ScanWindow {
+            scan,
+            navigator,
+            jobs: HashMap::from([(job, root)]),
+            full_scan: Some(job),
+            started: Instant::now(),
+            finished: None,
+            dirty: true,
+            resort_due: true,
+            last_sort: Instant::now(),
+            lists: Vec::new(),
+            columns_scroll: ScrollHandle::new(),
+            strip: None,
+            focus,
+            decorators: Vec::new(),
+            basket: BasketSlot::default(),
+            detail: path_bar::Detail::default(),
+            _events: pump,
+            _appearance: appearance,
+        };
+        this.sync_lists();
+        this
+    }
+
+    pub fn scan(&self) -> &Scan {
+        &self.scan
+    }
+
+    /// For changes to the tree outside a scan. Call [`ScanWindow::tree_changed`] afterwards.
+    pub fn scan_mut(&mut self) -> &mut Scan {
+        &mut self.scan
+    }
+
+    pub fn navigator(&self) -> &Navigator {
+        &self.navigator
+    }
+
+    /// The selected row of the focused column.
+    pub fn selected(&self) -> Option<Row> {
+        self.navigator.selected()
+    }
+
+    /// The selected entry of the focused column, `None` on the "Not accounted for" row.
+    pub fn selected_entry(&self) -> Option<EntryId> {
+        self.navigator.selected_entry()
+    }
+
+    /// The selected row of every column, from the root column to the preview column.
+    pub fn selection_path(&self) -> Vec<Option<Row>> {
+        self.navigator.selection_path()
+    }
+
+    pub fn size_mode(&self) -> SizeMode {
+        self.navigator.mode()
+    }
+
+    /// Whether a rescan of this entry runs.
+    pub fn is_busy(&self, id: EntryId) -> bool {
+        self.jobs.values().any(|target| *target == id)
+    }
+
+    /// Whether any scan or rescan runs.
+    pub fn is_scanning(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    pub fn columns_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn set_size_mode(&mut self, mode: SizeMode, cx: &mut Context<Self>) {
+        if mode == self.navigator.mode() {
+            return;
+        }
+        let shifts = self.navigator.set_mode(&self.scan.read(), mode);
+        self.last_sort = Instant::now();
+        self.sync_lists();
+        self.apply_shifts(&shifts);
+        cx.notify();
+    }
+
+    /// Opens the columns down to `id` and selects it. `false` when the entry is gone.
+    pub fn navigate_to(&mut self, id: EntryId, cx: &mut Context<Self>) -> bool {
+        let moved = self.navigator.navigate_to(&self.scan.read(), id);
+        if moved {
+            self.after_move(cx);
+        }
+        moved
+    }
+
+    /// Re-reads the tree on the next frame and re-sorts every column, after a change made
+    /// through [`ScanWindow::scan_mut`] such as removing entries after a delete or tagging rules.
+    pub fn tree_changed(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.resort_due = true;
+        self.detail = path_bar::Detail::default();
+        cx.notify();
+    }
+
+    /// Rescans an entry: a folder's subtree, a file's own entry, or the root as a full scan.
+    pub fn rescan(&mut self, id: EntryId, cx: &mut Context<Self>) {
+        let root = {
+            let tree = self.scan.read();
+            if tree.entry(id).is_none() {
+                return;
+            }
+            self.navigator.hold_place(&tree);
+            tree.root()
+        };
+        let job = self.scan.rescan(id);
+        self.jobs.insert(job, id);
+        if id == root {
+            self.full_scan = Some(job);
+            self.started = Instant::now();
+            self.finished = None;
+        }
+        cx.notify();
+    }
+
+    /// Adds a decorator that marks rows. See [`Decorator`] for its limits.
+    pub fn add_decorator(
+        &mut self,
+        decorator: impl Fn(Entry<'_>, &mut Decoration, &App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.decorators.push(Rc::new(decorator));
+        cx.notify();
+    }
+
+    /// Shows `view` in the basket panel instead of its empty placeholder.
+    pub fn set_basket(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.basket.set(view);
+        cx.notify();
+    }
+
+    /// The window's state in one line, for the control channel.
+    pub fn describe(&self) -> String {
+        let tree = self.scan.read();
+        let selected = match self.navigator.selected() {
+            Some(Row::Entry(id)) => tree
+                .path(id)
+                .map_or_else(String::new, |path| path.display().to_string()),
+            Some(Row::NotAccountedFor) => "<not accounted for>".into(),
+            None => String::new(),
+        };
+        let mode = match self.size_mode() {
+            SizeMode::Disk => "disk",
+            SizeMode::Logical => "logical",
+        };
+        format!(
+            "columns={} active={} mode={mode} jobs={} items={} selected={selected}",
+            self.navigator.columns().len(),
+            self.navigator.active(),
+            self.jobs.len(),
+            tree.entry(tree.root()).map_or(0, |root| root.items()),
+        )
+    }
+
+    fn on_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
+        for event in events {
+            if let Event::Done { job, .. } = event {
+                self.jobs.remove(job);
+                if self.full_scan == Some(*job) {
+                    self.full_scan = None;
+                    self.finished = Some(self.started.elapsed());
+                }
+                self.resort_due = true;
+                // A rescanned file may have a new date.
+                self.detail = path_bar::Detail::default();
+            }
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Applies the scan changes since the last frame. Runs once per frame at most.
+    fn catch_up(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let resort = self.resort_due || self.last_sort.elapsed() >= RESORT_INTERVAL;
+        let shifts = {
+            let tree = self.scan.read();
+            let shifts = self.navigator.refresh(&tree, resort);
+            if self.jobs.is_empty() {
+                self.navigator.release_place(&tree);
+            }
+            shifts
+        };
+        if resort {
+            self.resort_due = false;
+            self.last_sort = Instant::now();
+        }
+        self.sync_lists();
+        self.apply_shifts(&shifts);
+    }
+
+    /// Gives every column a scroll handle, a fresh one when its folder changed.
+    fn sync_lists(&mut self) {
+        let columns = self.navigator.columns();
+        self.lists.truncate(columns.len());
+        for (index, column) in columns.iter().enumerate() {
+            match self.lists.get_mut(index) {
+                Some((dir, _)) if *dir == column.dir() => {}
+                Some(slot) => *slot = (column.dir(), UniformListScrollHandle::new()),
+                None => self
+                    .lists
+                    .push((column.dir(), UniformListScrollHandle::new())),
+            }
+        }
+    }
+
+    /// Scrolls the strip so the newest column ends at the right edge, but never past the
+    /// focused column's left edge. Runs when the columns, the focus or the width changed, so a
+    /// sideways scroll by the user stays until then.
+    fn keep_columns_in_view(&mut self, window: &Window) {
+        let layout = (
+            self.navigator.columns().len(),
+            self.navigator.active(),
+            window.viewport_size(),
+        );
+        if self.strip == Some(layout) {
+            return;
+        }
+        let resized = self.strip.is_some_and(|(_, _, size)| size != layout.2);
+        self.strip = Some(layout);
+        let (count, active, size) = layout;
+        if resized {
+            self.reveal_selection();
+        }
+        let width = size.width - BASKET_WIDTH;
+        let overflow = (COLUMN_WIDTH * count as f32 - width).max(px(0.));
+        let x = overflow.min(COLUMN_WIDTH * active as f32);
+        self.columns_scroll.set_offset(point(-x, px(0.)));
+    }
+
+    /// Scrolls each column by as many rows as its selection moved in a re-sort, so the selected
+    /// row stays where it was on screen.
+    fn apply_shifts(&self, shifts: &[navigation::Shift]) {
+        for shift in shifts {
+            let Some((_, list)) = self.lists.get(shift.column) else {
+                continue;
+            };
+            let scroll = list.0.borrow().base_handle.clone();
+            let mut offset = scroll.offset();
+            let rows = shift.to as f32 - shift.from as f32;
+            offset.y = (offset.y - ROW_HEIGHT * rows).min(px(0.));
+            scroll.set_offset(offset);
+        }
+    }
+
+    /// Keeps the selection and the newest column in view after the user moved.
+    fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.sync_lists();
+        self.reveal_selection();
+        cx.notify();
+    }
+
+    /// Scrolls the focused column so its selected row is in view.
+    fn reveal_selection(&self) {
+        let active = self.navigator.active();
+        if let (Some((_, list)), Some(index)) = (
+            self.lists.get(active),
+            self.navigator.active_column().selected_index(),
+        ) {
+            list.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn navigate(
+        &mut self,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(&mut Navigator, &Tree) -> bool,
+    ) {
+        let moved = {
+            let tree = self.scan.read();
+            step(&mut self.navigator, &tree)
+        };
+        if moved {
+            self.after_move(cx);
+        }
+    }
+
+    /// Selects a clicked row and focuses the columns.
+    fn click(&mut self, column: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.navigate(cx, |navigator, tree| navigator.select(tree, column, index));
+        cx.notify();
+    }
+
+    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, |navigator, tree| navigator.move_by(tree, -1));
+    }
+
+    fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, |navigator, tree| navigator.move_by(tree, 1));
+    }
+
+    fn open_folder(&mut self, _: &OpenFolder, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, |navigator, tree| navigator.open(tree));
+    }
+
+    fn back_to_parent(&mut self, _: &BackToParent, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, |navigator, _| navigator.back());
+    }
+
+    fn rescan_selected(&mut self, _: &RescanSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_entry() {
+            self.rescan(id, cx);
+        }
+    }
+
+    fn rescan_all(&mut self, _: &RescanAll, _: &mut Window, cx: &mut Context<Self>) {
+        let root = self.scan.read().root();
+        self.rescan(root, cx);
+    }
+
+    fn toggle_size_mode(&mut self, _: &ToggleSizeMode, _: &mut Window, cx: &mut Context<Self>) {
+        let mode = match self.size_mode() {
+            SizeMode::Disk => SizeMode::Logical,
+            SizeMode::Logical => SizeMode::Disk,
+        };
+        self.set_size_mode(mode, cx);
+    }
+
+    /// What the footer needs to pick its hints.
+    fn footer_selection(&self, tree: &Tree) -> actions::Selection {
+        let entry = self.selected_entry();
+        actions::Selection {
+            folder: entry.is_some_and(|id| {
+                navigation::opens(tree, id) && tree.children(id).next().is_some()
+            }),
+            nested: self.navigator.active() > 0,
+            entry: entry.is_some(),
+        }
+    }
+}
+
+impl Render for ScanWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.catch_up();
+        self.sync_lists();
+        self.keep_columns_in_view(window);
+        path_bar::request(self, cx);
+        let palette = theme::palette(cx);
+        let entity = cx.entity();
+        let (header, path_bar, selection) = {
+            let tree = self.scan.read();
+            (
+                header::render(self, &tree, &palette),
+                path_bar::render(self, &tree, &palette),
+                self.footer_selection(&tree),
+            )
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(palette.frame)
+            .text_color(palette.text)
+            .font_family(theme::SANS)
+            .text_size(theme::TEXT_BASE)
+            .key_context(WINDOW)
+            .on_action(cx.listener(Self::toggle_size_mode))
+            .on_action(cx.listener(Self::rescan_all))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            // milestone 04
+            .on_action(|_: &ApplyBasket, _, _| {})
+            // milestone 05
+            .on_action(|_: &ReclaimableLens, _, _| {})
+            // milestone 07
+            .on_action(|_: &CommandPalette, _, _| {})
+            .on_action(|_: &FindInScan, _, _| {})
+            .on_action(|_: &GoToPath, _, _| {})
+            .on_action(|_: &QuickLook, _, _| {})
+            .on_action(|_: &RevealInFinder, _, _| {})
+            .on_action(|_: &OpenInTerminal, _, _| {})
+            .on_action(|_: &CopyPath, _, _| {})
+            .on_action(|_: &CopyColumnSummary, _, _| {})
+            .on_action(|_: &Dismiss, _, _| {})
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .bg(palette.canvas)
+                    .border_y_1()
+                    .border_color(palette.hairline)
+                    .child(
+                        columns::render(self, entity, &palette)
+                            .key_context(COLUMNS)
+                            .track_focus(&self.focus)
+                            .on_action(cx.listener(Self::move_up))
+                            .on_action(cx.listener(Self::move_down))
+                            .on_action(cx.listener(Self::open_folder))
+                            .on_action(cx.listener(Self::back_to_parent))
+                            .on_action(cx.listener(Self::rescan_selected))
+                            // milestone 04
+                            .on_action(|_: &ToggleMark, _, _| {})
+                            .on_action(|_: &FocusBasket, _, _| {})
+                            // milestone 07
+                            .on_action(|_: &FilterColumn, _, _| {}),
+                    )
+                    .child(self.basket.render(&palette)),
+            )
+            .child(path_bar)
+            .child(footer::render(selection, &palette))
+    }
+}

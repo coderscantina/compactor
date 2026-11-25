@@ -12,7 +12,18 @@ name = "compactor"
 path = "src/main.rs"
 
 [dependencies]
+compactor-scan = { path = "../compactor-scan" }
 gpui = { workspace = true }
 # font-kit: without it gpui renders no text on macOS.
 gpui-platform = { workspace = true, features = ["font-kit"] }
 gpui-component = { workspace = true }
+# Carries scan events from the scanner's thread into gpui. The version gpui already builds.
+async-channel = "2.5"
+# localtime_r and strftime for the modified date in the path bar.
+libc = { workspace = true }
+# The window number `screencapture` needs, for the debug control channel. Same versions as gpui.
+objc2 = "0.6.5"
+raw-window-handle = "0.6.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
