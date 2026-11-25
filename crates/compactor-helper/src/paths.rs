@@ -21,14 +21,33 @@ use compactor_helper::protocol::Failure;
 pub type Identity = (u64, u64);
 
 /// Trees nothing inside may go, and the one child each keeps open.
-const TREES: [(&str, Option<&str>); 11] = [
+const TREES: &[(&str, Option<&str>)] = &[
     ("/System", None),
     ("/usr", Some("local")),
     ("/bin", None),
     ("/sbin", None),
     ("/private/var/db", None),
     ("/var/db", None),
+    ("/private/var/audit", None),
+    ("/var/audit", None),
+    ("/private/var/at", None),
+    ("/var/at", None),
+    ("/private/var/vm", None),
+    ("/var/vm", None),
+    ("/private/var/root", None),
+    ("/var/root", None),
     ("/Library/Apple", None),
+    // What launchd, the login window and the security framework read as root.
+    ("/Library/LaunchDaemons", None),
+    ("/Library/LaunchAgents", None),
+    ("/Library/PrivilegedHelperTools", None),
+    ("/Library/Preferences", None),
+    ("/Library/Keychains", None),
+    ("/Library/Security", None),
+    ("/Library/Extensions", None),
+    ("/Library/SystemExtensions", None),
+    ("/Library/StartupItems", None),
+    ("/Library/Managed Preferences", None),
     ("/private/etc", None),
     ("/etc", None),
     ("/cores", None),
@@ -36,20 +55,29 @@ const TREES: [(&str, Option<&str>); 11] = [
 ];
 
 /// Paths that may not go themselves. Their contents may, unless a tree covers them.
-const ITSELF: [&str; 12] = [
+const ITSELF: &[&str] = &[
     "/",
     "/Applications",
     "/Users",
+    "/Users/Shared",
     "/Library",
+    "/Library/Caches",
+    "/Library/Application Support",
     "/private",
     "/Volumes",
     "/usr/local",
     "/private/var",
     "/var",
+    "/private/var/folders",
+    "/var/folders",
     "/private/tmp",
     "/tmp",
     "/opt",
 ];
+
+/// The per-user temporary folders: `/private/var/folders/<xx>/<id>` and the level above each.
+/// Their contents may go, the folders themselves not.
+const TEMP_ROOT: &str = "/private/var/folders";
 
 const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 /// An autofs trigger that mounts a volume when opened. Missing from the libc crate.
@@ -218,7 +246,7 @@ impl Protected {
     /// The list for a request from the app at `caller`, its bundle.
     pub fn current(caller: Option<&Path>) -> Protected {
         let mut protected = Protected::default();
-        for (path, except) in TREES {
+        for &(path, except) in TREES {
             protected.add_tree(Path::new(path), except);
         }
         for path in ITSELF {
@@ -229,6 +257,9 @@ impl Protected {
         }
         for mount in mount_points() {
             protected.add_itself(&mount);
+        }
+        for temp in temp_folders() {
+            protected.add_itself(&temp);
         }
         let own = std::env::current_exe().ok().and_then(|exe| bundle_of(&exe));
         for bundle in caller.into_iter().map(Path::to_path_buf).chain(own) {
@@ -396,6 +427,22 @@ fn homes() -> Vec<PathBuf> {
     homes
 }
 
+/// The first two levels of directories in [`TEMP_ROOT`].
+fn temp_folders() -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let first = children(Path::new(TEMP_ROOT));
+    let second = first.iter().flat_map(|dir| children(dir));
+    second.chain(first.iter().cloned()).collect()
+}
+
 /// The mount point of every mounted volume.
 fn mount_points() -> Vec<PathBuf> {
     let mut list: *mut libc::statfs = std::ptr::null_mut();
@@ -479,6 +526,27 @@ mod tests {
             "/private/tmp",
             "/Volumes",
             "/private/var/root",
+            "/private/var/root/Library",
+            "/private/var/audit",
+            "/private/var/at",
+            "/private/var/at/tabs",
+            "/private/var/vm",
+            "/private/var/vm/sleepimage",
+            "/private/var/folders",
+            "/Library/LaunchDaemons",
+            "/Library/LaunchAgents",
+            "/Library/PrivilegedHelperTools",
+            "/Library/Preferences",
+            "/Library/Preferences/SystemConfiguration",
+            "/Library/Keychains",
+            "/Library/Keychains/System.keychain",
+            "/Library/Security",
+            "/Library/Extensions",
+            "/Library/SystemExtensions",
+            "/Library/StartupItems",
+            "/Library/Managed Preferences",
+            "/Library/Caches",
+            "/Library/Application Support",
             // Firmlinks onto the data volume.
             "/System/Volumes/Data",
             "/System/Volumes/Data/Users",
@@ -486,6 +554,22 @@ mod tests {
             "/System/Volumes/Data/private/var/db",
             "/System/Volumes/Data/usr/local",
             "/System/Volumes/Data/Applications",
+            "/System/Volumes/Data/private/var/root",
+            "/System/Volumes/Data/private/var/audit",
+            "/System/Volumes/Data/private/var/at",
+            "/System/Volumes/Data/private/var/vm",
+            "/System/Volumes/Data/private/var/folders",
+            "/System/Volumes/Data/Library/LaunchDaemons",
+            "/System/Volumes/Data/Library/LaunchAgents",
+            "/System/Volumes/Data/Library/PrivilegedHelperTools",
+            "/System/Volumes/Data/Library/Preferences",
+            "/System/Volumes/Data/Library/Keychains",
+            "/System/Volumes/Data/Library/Security",
+            "/System/Volumes/Data/Library/Extensions",
+            "/System/Volumes/Data/Library/SystemExtensions",
+            "/System/Volumes/Data/Library/Caches",
+            "/System/Volumes/Data/Library/Application Support",
+            "/System/Volumes/Data/Users/Shared",
             // Other cases.
             "/SYSTEM/Library",
             "/system/library",
@@ -493,6 +577,9 @@ mod tests {
             "/users",
             "/LIBRARY",
             "/library/apple",
+            "/library/launchdaemons",
+            "/LIBRARY/KEYCHAINS",
+            "/Library/caches",
         ]
         .map(String::from)
         .to_vec();
@@ -506,9 +593,54 @@ mod tests {
             }
             assert!(check(&protected, path).is_err(), "{path} was not refused");
         }
-        // Symlinked spellings are refused by the walk: `/etc`, `/var` and `/tmp` are links.
-        for path in ["/etc/hosts", "/var/db/dslocal", "/tmp/x", "/var/root"] {
+        // The per-user temporary folders, both levels.
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let level2 = temp.parent().unwrap();
+        for path in [level2, level2.parent().unwrap()] {
+            let path = path.to_str().unwrap();
+            assert!(path.starts_with("/private/var/folders/"), "{path}");
             assert!(check(&protected, path).is_err(), "{path} was not refused");
+            let data = format!("/System/Volumes/Data{path}");
+            assert!(check(&protected, &data).is_err(), "{data} was not refused");
+        }
+        // Symlinked spellings are refused by the walk: `/etc`, `/var` and `/tmp` are links.
+        for path in [
+            "/etc/hosts",
+            "/var/db/dslocal",
+            "/tmp/x",
+            "/var/root",
+            "/var/audit",
+            "/var/at/tabs",
+            "/var/vm/sleepimage",
+            "/var/folders",
+        ] {
+            assert!(check(&protected, path).is_err(), "{path} was not refused");
+        }
+        // And by spelling, before anything is opened: each tree and what is inside it.
+        for path in [
+            "/var/root",
+            "/var/root/x",
+            "/var/audit/x",
+            "/var/at/x",
+            "/var/vm/x",
+            "/var/folders",
+            "/Library/LaunchDaemons/x.plist",
+            "/Library/LaunchAgents/x.plist",
+            "/Library/PrivilegedHelperTools/x",
+            "/Library/Preferences/x.plist",
+            "/Library/Keychains/x",
+            "/Library/Security/x",
+            "/Library/Extensions/x.kext",
+            "/Library/SystemExtensions/x",
+            "/Library/StartupItems/x",
+            "/Library/Managed Preferences/x",
+            "/cores/core.1",
+            "/Library/Caches",
+            "/Library/Application Support",
+            "/Users/Shared",
+        ] {
+            let error = protected.check_spelling(&parts(path));
+            assert!(error.is_err(), "{path} was not refused by spelling");
         }
         // `/` and `/etc` themselves.
         assert!(protected.check_spelling(&parts("/etc")).is_err());
@@ -550,6 +682,14 @@ mod tests {
         let protected = Protected::current(None);
         assert!(check(&protected, root.join("a/b").to_str().unwrap()).is_ok());
         assert!(check(&protected, root.join("a").to_str().unwrap()).is_ok());
+        // What is inside an "itself" entry may go: the temp folder holds `root`, and a cache.
+        for path in [
+            "/Library/Caches/x",
+            "/Library/Application Support/x",
+            "/Users/Shared/x",
+        ] {
+            assert!(protected.check_spelling(&parts(path)).is_ok(), "{path}");
+        }
         // Inside `/usr/local` is the one open part of `/usr`.
         if let Ok(entries) = std::fs::read_dir("/usr/local") {
             for entry in entries.flatten().take(3) {
