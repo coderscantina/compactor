@@ -105,6 +105,10 @@ install_bin compactor "$app/Contents/MacOS/compactor" ||
 sed "s/@VERSION@/$version/g" "$PACKAGING/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 cp "$PACKAGING/AppIcon.icns" "$app/Contents/Resources/"
+# The licenses of what the app embeds: MIT and OFL ask for their notice in every copy.
+mkdir -p "$app/Contents/Resources/Licenses"
+cp "$ROOT/LICENSE" "$app/Contents/Resources/Licenses/LICENSE-COMPACTOR.txt"
+find "$ROOT/crates/compactor-app/assets" -name 'LICENSE-*' -exec cp {} "$app/Contents/Resources/Licenses/" \;
 
 has_helper=false
 if [ -f "$PACKAGING/$HELPER_PLIST" ] && install_bin "$HELPER" "$app/Contents/MacOS/$HELPER"; then
