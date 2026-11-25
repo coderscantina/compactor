@@ -1,0 +1,18 @@
+[package]
+name = "compactor-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "compactor"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { workspace = true }
+# font-kit: without it gpui renders no text on macOS.
+gpui-platform = { workspace = true, features = ["font-kit"] }
+gpui-component = { workspace = true }

@@ -1,0 +1,5 @@
+# The toolchain Shot Studio builds with. Upgrade it together with rust-version in Cargo.toml.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
