@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 compactor-scan = { path = "../compactor-scan" }
+# The root helper's protocol, signature checks and client.
+compactor-helper = { path = "../compactor-helper" }
 gpui = { workspace = true }
 # font-kit: without it gpui renders no text on macOS.
 gpui-platform = { workspace = true, features = ["font-kit"] }

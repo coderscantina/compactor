@@ -13,8 +13,9 @@
 # APPLE_TEAM_ID and APPLE_APP_PASSWORD, implies --dmg and submits to Apple.
 #
 # The app is not sandboxed and has no entitlements (packaging/macos/entitlements.plist).
-# If target/release holds compactor-helper, it goes to Contents/MacOS next to the app and its
-# launchd plist to Contents/Library/LaunchDaemons, signed under its own identifier before the app.
+# The root helper is built with the app. compactor-helper goes to Contents/MacOS next to the app
+# and its launchd plist to Contents/Library/LaunchDaemons, signed under its own identifier before
+# the app.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -73,7 +74,7 @@ fi
 if $build; then
   for triple in "${triples[@]}"; do
     rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"
-    cargo build --release --locked -p compactor-app --target "$triple"
+    cargo build --release --locked -p compactor-app -p compactor-helper --target "$triple"
   done
 fi
 
