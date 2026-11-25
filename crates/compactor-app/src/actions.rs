@@ -77,6 +77,8 @@ pub enum When {
     Nested,
     /// The selection is an entry of the scan, not the "Not accounted for" row.
     Entry,
+    /// The basket holds items.
+    Basket,
 }
 
 /// What the footer knows about the selection.
@@ -85,6 +87,7 @@ pub struct Selection {
     pub folder: bool,
     pub nested: bool,
     pub entry: bool,
+    pub basket: bool,
 }
 
 impl When {
@@ -94,6 +97,7 @@ impl When {
             When::Folder => selection.folder,
             When::Nested => selection.nested,
             When::Entry => selection.entry,
+            When::Basket => selection.basket,
         }
     }
 }
@@ -136,13 +140,12 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Back to parent",
         hint: hint("←", "Back", When::Nested),
     },
-    // milestone 04: hint("Space", "Mark", When::Entry)
     Binding {
         action: new::<ToggleMark>,
         keys: &["space"],
         context: Some(COLUMNS),
         label: "Mark for the basket",
-        hint: None,
+        hint: hint("Space", "Mark", When::Entry),
     },
     Binding {
         action: new::<RescanSelected>,
@@ -166,15 +169,13 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Command palette",
         hint: None,
     },
-    // milestone 04
     Binding {
         action: new::<FocusBasket>,
         keys: &["b"],
         context: Some(COLUMNS),
         label: "Focus the basket",
-        hint: None,
+        hint: hint("B", "Basket", When::Basket),
     },
-    // milestone 04
     Binding {
         action: new::<FocusBasket>,
         keys: &["b"],
@@ -182,13 +183,33 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Focus the columns",
         hint: None,
     },
-    // milestone 04
+    Binding {
+        action: new::<MoveDown>,
+        keys: &["down", "j"],
+        context: Some(BASKET),
+        label: "Move down in the basket",
+        hint: None,
+    },
+    Binding {
+        action: new::<MoveUp>,
+        keys: &["up", "k"],
+        context: Some(BASKET),
+        label: "Move up in the basket",
+        hint: None,
+    },
+    Binding {
+        action: new::<ToggleMark>,
+        keys: &["space", "backspace"],
+        context: Some(BASKET),
+        label: "Unmark",
+        hint: None,
+    },
     Binding {
         action: new::<ApplyBasket>,
         keys: &["cmd-enter"],
         context: Some(WINDOW),
         label: "Review and apply the basket",
-        hint: None,
+        hint: hint("⌘↩", "Review", When::Basket),
     },
     Binding {
         action: new::<RescanAll>,
@@ -383,10 +404,20 @@ mod tests {
             folder: true,
             nested: true,
             entry: true,
+            basket: false,
         };
         assert_eq!(
             labels(nested_folder),
-            ["Move", "Open", "Back", "Rescan", "Size mode"]
+            ["Move", "Open", "Back", "Mark", "Rescan", "Size mode"]
+        );
+        let filled = Selection {
+            entry: true,
+            basket: true,
+            ..Selection::default()
+        };
+        assert_eq!(
+            labels(filled),
+            ["Move", "Mark", "Rescan", "Size mode", "Basket", "Review"]
         );
     }
 }

@@ -1,57 +1,105 @@
-//! The fixed-width slot for the basket panel on the right of the columns. Empty until milestone
-//! 04 hands it the basket view with `ScanWindow::set_basket`.
+//! The fixed-width slot for the basket panel on the right of the columns, and the window's
+//! basket actions. `basket::attach` fills the slot with `ScanWindow::set_basket`.
 
-use gpui::{AnyView, Div, FontWeight, ParentElement, Styled, div, px};
+use gpui::{App, Context, Div, Entity, ParentElement, Styled, Window, div};
 
-use crate::theme::{BASKET_WIDTH, Palette, TEXT_SM};
-use crate::ui;
+use super::ScanWindow;
+use crate::actions::{ApplyBasket, CloseWindow, FocusBasket, ToggleMark};
+use crate::basket::{self, BasketPanel};
+use crate::theme::{BASKET_WIDTH, Palette};
 
 #[derive(Default)]
 pub(super) struct BasketSlot {
-    view: Option<AnyView>,
+    panel: Option<Entity<BasketPanel>>,
 }
 
 impl BasketSlot {
-    pub(super) fn set(&mut self, view: AnyView) {
-        self.view = Some(view);
+    pub(super) fn set(&mut self, panel: Entity<BasketPanel>) {
+        self.panel = Some(panel);
+    }
+
+    pub(super) fn is_filled(&self, cx: &App) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| !panel.read(cx).is_empty())
     }
 
     pub(super) fn render(&self, palette: &Palette) -> Div {
-        let slot = div()
+        div()
             .w(BASKET_WIDTH)
             .flex_none()
             .h_full()
             .border_l_1()
-            .border_color(palette.hairline);
-        match &self.view {
-            Some(view) => slot.child(view.clone()),
-            None => slot.child(empty(palette)),
-        }
+            .border_color(palette.hairline)
+            .children(self.panel.clone())
     }
 }
 
-/// The empty basket: what it is for and how to fill it.
-fn empty(palette: &Palette) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .p(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.strong)
-                .child(ui::icon("basket", px(16.), palette.muted))
-                .child("Basket"),
-        )
-        .child(
-            div()
-                .text_size(TEXT_SM)
-                .text_color(palette.muted)
-                .child("Nothing marked. Mark a row with Space to collect it here. Nothing is removed until you apply the basket."),
-        )
+impl ScanWindow {
+    /// The window's basket.
+    pub fn basket(&self) -> Option<&Entity<BasketPanel>> {
+        self.basket.panel.as_ref()
+    }
+
+    /// Space marks or unmarks the selected entry.
+    pub(super) fn toggle_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(panel)) = (self.selected_entry(), self.basket.panel.clone()) else {
+            return;
+        };
+        let tree = self.scan.read();
+        panel.update(cx, |panel, cx| panel.toggle(&tree, id, cx));
+    }
+
+    /// B moves focus into the basket when it holds items.
+    pub(super) fn focus_basket(
+        &mut self,
+        _: &FocusBasket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = &self.basket.panel {
+            panel.update(cx, |panel, cx| panel.focus_in(window, cx));
+        }
+    }
+
+    /// Cmd+Enter opens the preview.
+    pub(super) fn review_basket(
+        &mut self,
+        _: &ApplyBasket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.basket.panel.clone() {
+            basket::review(panel, cx.weak_entity(), window, cx);
+        }
+    }
+
+    /// Cmd+W closes the window, after the notice when the basket holds items.
+    pub(super) fn close_window(
+        &mut self,
+        _: &CloseWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The notice reads this window's view, so it runs once the action is done.
+        window.defer(cx, |window, cx| {
+            if basket::may_close(window, cx) {
+                window.remove_window();
+            }
+        });
+    }
+
+    /// After Apply removed entries from the tree: re-read it and keep the selection on the next
+    /// row, or on the parent when the column emptied.
+    pub(crate) fn entries_removed(&mut self, cx: &mut Context<Self>) {
+        {
+            let tree = self.scan.read();
+            self.navigator.refresh(&tree, true);
+            if self.navigator.active_column().is_empty() {
+                self.navigator.back();
+            }
+        }
+        self.tree_changed(cx);
+        self.after_move(cx);
+    }
 }

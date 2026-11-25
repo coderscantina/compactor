@@ -5,8 +5,10 @@
 
 pub mod access_hint;
 pub mod actions;
+pub mod basket;
 pub mod control;
 pub mod format;
+pub mod fs_ops;
 pub mod picker;
 pub mod platform;
 pub mod prefs;
@@ -40,7 +42,9 @@ pub fn run(folders: Vec<PathBuf>) {
             actions::bind(cx);
             picker::bind(cx);
             settings::bind(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            basket::init(cx);
+            // Asks first when a basket holds items.
+            cx.on_action(|_: &Quit, cx| basket::quit(cx));
             cx.on_action(|_: &ChooseFolder, cx| choose_folder(cx));
             cx.on_action(|_: &ShowPicker, cx| picker::show(cx));
             cx.on_action(|_: &OpenSettings, cx| settings::show(cx));

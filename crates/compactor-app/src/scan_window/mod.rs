@@ -10,7 +10,8 @@
 //!   [`ScanWindow::selection_path`], [`ScanWindow::navigator`], [`ScanWindow::navigate_to`];
 //! - sizes: [`ScanWindow::size_mode`], [`ScanWindow::set_size_mode`];
 //! - rows: [`ScanWindow::add_decorator`] marks rows without editing the row element;
-//! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right;
+//! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right and
+//!   [`ScanWindow::basket`] reads it;
 //! - focus: [`ScanWindow::columns_focus`].
 //!
 //! Scan events arrive from the scanner's thread through a channel and only mark the window
@@ -33,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Tree};
 use gpui::{
-    AnyView, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Styled,
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, div, point, px, size,
@@ -73,6 +74,7 @@ pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
         },
         |window, cx| {
             let view = cx.new(|cx| ScanWindow::new(scan, job, events, window, cx));
+            crate::basket::attach(&view, window, cx);
             cx.new(|cx| Root::new(view, window, cx))
         },
     )
@@ -278,9 +280,13 @@ impl ScanWindow {
         cx.notify();
     }
 
-    /// Shows `view` in the basket panel instead of its empty placeholder.
-    pub fn set_basket(&mut self, view: AnyView, cx: &mut Context<Self>) {
-        self.basket.set(view);
+    /// Shows the basket panel in the slot on the right.
+    pub fn set_basket(
+        &mut self,
+        panel: Entity<crate::basket::BasketPanel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.basket.set(panel);
         cx.notify();
     }
 
@@ -476,7 +482,7 @@ impl ScanWindow {
     }
 
     /// What the footer needs to pick its hints.
-    fn footer_selection(&self, tree: &Tree) -> actions::Selection {
+    fn footer_selection(&self, tree: &Tree, cx: &App) -> actions::Selection {
         let entry = self.selected_entry();
         actions::Selection {
             folder: entry.is_some_and(|id| {
@@ -484,6 +490,7 @@ impl ScanWindow {
             }),
             nested: self.navigator.active() > 0,
             entry: entry.is_some(),
+            basket: self.basket.is_filled(cx),
         }
     }
 }
@@ -501,7 +508,7 @@ impl Render for ScanWindow {
             (
                 header::render(self, &tree, &palette),
                 path_bar::render(self, &tree, &palette),
-                self.footer_selection(&tree),
+                self.footer_selection(&tree, cx),
             )
         };
 
@@ -516,9 +523,8 @@ impl Render for ScanWindow {
             .key_context(WINDOW)
             .on_action(cx.listener(Self::toggle_size_mode))
             .on_action(cx.listener(Self::rescan_all))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            // milestone 04
-            .on_action(|_: &ApplyBasket, _, _| {})
+            .on_action(cx.listener(Self::close_window))
+            .on_action(cx.listener(Self::review_basket))
             // milestone 05
             .on_action(|_: &ReclaimableLens, _, _| {})
             // milestone 07
@@ -550,9 +556,8 @@ impl Render for ScanWindow {
                             .on_action(cx.listener(Self::open_folder))
                             .on_action(cx.listener(Self::back_to_parent))
                             .on_action(cx.listener(Self::rescan_selected))
-                            // milestone 04
-                            .on_action(|_: &ToggleMark, _, _| {})
-                            .on_action(|_: &FocusBasket, _, _| {})
+                            .on_action(cx.listener(Self::toggle_mark))
+                            .on_action(cx.listener(Self::focus_basket))
                             // milestone 07
                             .on_action(|_: &FilterColumn, _, _| {}),
                     )

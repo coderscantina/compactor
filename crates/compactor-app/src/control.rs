@@ -13,9 +13,12 @@
 //! - `scan <path>`: scans a folder as the picker does, or brings its window forward.
 //! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection, or
 //!   the picker's or the settings window's state.
+//! - `basket <id>`: the basket's count, total, permanent switch, preview stage and items.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
 //!
-//! Nothing here deletes files. `scan` records a recent folder and keys pressed in the settings
+//! Nothing here deletes files. Keys can drive the basket to Apply, so while the channel is on,
+//! Apply refuses unless the scan root is inside the temporary folder, see [`may_delete_in`].
+//! `scan` records a recent folder and keys pressed in the settings
 //! change the preferences, so runs set `COMPACTOR_PREFS_DIR` to a temporary folder.
 
 use std::io::{BufRead, BufReader, Write};
@@ -51,6 +54,15 @@ struct Job {
 /// Whether the environment asks for the control channel.
 pub fn enabled() -> bool {
     std::env::var_os("COMPACTOR_CONTROL").is_some_and(|value| value == "1")
+}
+
+/// Whether a basket may be applied in a scan of `root` while the control channel is on: only
+/// inside `$TMPDIR`, where agents generate the trees they delete.
+pub fn may_delete_in(root: &Path) -> bool {
+    let (Ok(temp), Ok(root)) = (std::env::temp_dir().canonicalize(), root.canonicalize()) else {
+        return false;
+    };
+    root != temp && root.starts_with(&temp)
 }
 
 /// Listens until the app quits. Prints the socket path, or why it could not open.
@@ -162,7 +174,8 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
         ["scan", path @ ..] => crate::scan(Path::new(&path.join(" ")), cx)
             .map(|()| String::new())
             .map_err(|error| error.to_string()),
-        ["state", id] => in_window(id, cx, state).and_then(|state| state),
+        ["state", id] => in_window(id, cx, window_state).and_then(|state| state),
+        ["basket", id] => in_window(id, cx, basket).and_then(|basket| basket),
         ["screenshot", id, path] => {
             let path = PathBuf::from(path);
             match in_window(id, cx, |window, _| native_window(window)) {
@@ -257,7 +270,28 @@ fn keystroke(text: &str) -> Result<Keystroke, String> {
     })
 }
 
-fn state(window: &mut Window, cx: &mut App) -> Reply {
+fn basket(window: &mut Window, cx: &mut App) -> Reply {
+    let view = scan_window(window, cx)?;
+    let panel = view.read(cx).basket().ok_or("the window has no basket")?;
+    Ok(panel.read(cx).describe(cx))
+}
+
+fn scan_window(window: &mut Window, cx: &mut App) -> Result<gpui::Entity<ScanWindow>, String> {
+    let root = window
+        .root::<Root>()
+        .flatten()
+        .ok_or("the window has no root view")?;
+    let view = root
+        .read(cx)
+        .view()
+        .clone()
+        .downcast::<ScanWindow>()
+        .map_err(|_| "not a scan window".to_string())?;
+    Ok(view)
+}
+
+/// The state of whichever window this is: a scan window, the picker or the settings.
+fn window_state(window: &mut Window, cx: &mut App) -> Reply {
     let root = window
         .root::<Root>()
         .flatten()

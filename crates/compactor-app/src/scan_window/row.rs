@@ -20,6 +20,8 @@ use crate::ui;
 pub struct Decoration {
     /// Marked for the basket. The only accent on a row besides its bar.
     pub marked: bool,
+    /// Inside a marked folder, so it can't be marked itself.
+    pub covered: bool,
     /// Quiet tags after the name, such as a reclaimable rule's name.
     pub tags: Vec<Tag>,
 }
@@ -120,7 +122,7 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(mark(row.decoration.marked, palette))
+                    .child(mark(&row.decoration, palette))
                     .child(
                         div()
                             .flex_1()
@@ -154,14 +156,24 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
     )
 }
 
-/// The gutter left of the name: an accent dot on a marked row, empty space otherwise.
-fn mark(marked: bool, palette: &Palette) -> Div {
+/// The gutter left of the name: an accent dot on a marked row, an accent ring on a row inside a
+/// marked folder, empty space otherwise.
+fn mark(decoration: &Decoration, palette: &Palette) -> Div {
     div()
         .w(px(8.))
         .flex_none()
         .flex()
         .justify_center()
-        .when(marked, |gutter| {
+        .when(decoration.marked, |gutter| {
             gutter.child(div().size(px(6.)).rounded_full().bg(palette.accent.fill))
+        })
+        .when(decoration.covered && !decoration.marked, |gutter| {
+            gutter.child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.accent.fill),
+            )
         })
 }
