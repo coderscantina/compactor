@@ -4,6 +4,10 @@
 //!
 //! The card is not inside the columns' key context, so single-letter keys type into its field.
 //! Up, Down and Enter in the field move and choose in the list, Tab is the tool's to take.
+//!
+//! A text field passes Cmd+C without a text selection and Cmd+Enter on to the window, where
+//! they would copy the selection's path and apply the basket. The card and the filter bar stop
+//! both, so in a field they only copy text and submit the field.
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -18,7 +22,7 @@ use super::ScanWindow;
 use super::find::Find;
 use super::goto::GoTo;
 use super::palette::Palette;
-use crate::actions::CopyPath;
+use crate::actions::{ApplyBasket, CopyPath};
 use crate::theme::{self, HEADER_HEIGHT, TEXT_SM};
 
 pub(super) enum Kind {
@@ -208,9 +212,8 @@ pub(super) fn render(
             }
             cx.stop_propagation();
         }))
-        // Cmd+C with nothing selected in the field falls through to the window; it copies the
-        // field's text or nothing, never the selection's path.
         .on_action(|_: &CopyPath, _, _| {})
+        .on_action(|_: &ApplyBasket, _, _| {})
         .child(
             div()
                 .h(FIELD_HEIGHT)

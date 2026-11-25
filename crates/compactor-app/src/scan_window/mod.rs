@@ -493,7 +493,7 @@ impl ScanWindow {
     }
 
     /// What the footer needs to pick its hints.
-    fn footer_selection(&self, tree: &Tree) -> actions::Selection {
+    fn footer_selection(&self, tree: &Tree, window: &Window) -> actions::Selection {
         let entry = self.selected_entry();
         actions::Selection {
             folder: entry.is_some_and(|id| {
@@ -501,6 +501,7 @@ impl ScanWindow {
             }),
             nested: self.navigator.active() > 0,
             entry: entry.is_some(),
+            columns: self.focus.is_focused(window),
         }
     }
 }
@@ -519,7 +520,7 @@ impl Render for ScanWindow {
             (
                 header::render(self, &tree, &palette),
                 path_bar::render(self, &tree, &palette),
-                self.footer_selection(&tree),
+                self.footer_selection(&tree, window),
             )
         };
 

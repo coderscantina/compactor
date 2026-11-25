@@ -95,12 +95,15 @@ pub enum When {
     Entry,
 }
 
-/// What the footer knows about the selection.
+/// What the footer knows about the selection and the focus.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Selection {
     pub folder: bool,
     pub nested: bool,
     pub entry: bool,
+    /// The columns have the keyboard. Hints of bindings in [`COLUMNS`] show only then, so a
+    /// focused text field hides the single-letter keys.
+    pub columns: bool,
 }
 
 impl When {
@@ -352,10 +355,11 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// The footer hints that apply to the selection, in key map order.
+/// The footer hints that apply to the selection and the focus, in key map order.
 pub fn hints(selection: Selection) -> impl Iterator<Item = &'static Footer> {
     KEY_MAP
         .iter()
+        .filter(move |binding| selection.columns || binding.context != Some(COLUMNS))
         .filter_map(|binding| binding.hint.as_ref())
         .filter(move |hint| hint.when.holds(selection))
         .filter_map(|hint| hint.footer.as_ref())
@@ -387,14 +391,19 @@ mod tests {
     #[test]
     fn footer_hints_follow_the_selection() {
         let labels = |selection| hints(selection).map(|hint| hint.label).collect::<Vec<_>>();
+        let columns = Selection {
+            columns: true,
+            ..Selection::default()
+        };
         assert_eq!(
-            labels(Selection::default()),
+            labels(columns),
             ["Move", "Size mode", "Commands", "Filter", "Find"]
         );
         let nested_folder = Selection {
             folder: true,
             nested: true,
             entry: true,
+            columns: true,
         };
         assert_eq!(
             labels(nested_folder),
@@ -410,5 +419,11 @@ mod tests {
                 "Find"
             ]
         );
+        // A text field has the keyboard: no single-letter keys.
+        let field = Selection {
+            columns: false,
+            ..nested_folder
+        };
+        assert_eq!(labels(field), ["Size mode", "Commands", "Find"]);
     }
 }

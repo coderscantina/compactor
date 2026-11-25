@@ -106,34 +106,79 @@ impl SnapshotBuilder {
 }
 
 /// The best [`LIMIT`] matches of `query`, by score then size, and how many matched in all.
-/// `None` when cancelled.
+/// `None` when cancelled. The names are split across the machine's cores.
 pub fn search(
     snapshot: &Snapshot,
     query: &str,
     cancelled: &AtomicBool,
 ) -> Option<(Vec<EntryId>, usize)> {
-    let mut matcher = Matcher::new(query);
-    let mut hits: Vec<(i32, u64, u32)> = Vec::new();
-    for index in 0..snapshot.len() {
-        if index % 65_536 == 0 && cancelled.load(Ordering::Relaxed) {
-            return None;
-        }
-        if let Some(score) = matcher.score(snapshot.name(index)) {
-            hits.push((score, snapshot.sizes[index], index as u32));
-        }
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let chunk = snapshot.len().div_ceil(threads).max(4096);
+    let parts: Vec<Option<(Vec<Hit>, usize)>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..snapshot.len())
+            .step_by(chunk)
+            .map(|start| {
+                let end = (start + chunk).min(snapshot.len());
+                scope.spawn(move || search_range(snapshot, query, start..end, cancelled))
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a search thread doesn't panic"))
+            .collect()
+    });
+    let mut hits = Vec::new();
+    let mut total = 0;
+    for part in parts {
+        let (part, count) = part?;
+        hits.extend(part);
+        total += count;
     }
-    let total = hits.len();
-    let order = |a: &(i32, u64, u32), b: &(i32, u64, u32)| b.0.cmp(&a.0).then(b.1.cmp(&a.1));
-    if hits.len() > LIMIT {
-        hits.select_nth_unstable_by(LIMIT - 1, order);
-        hits.truncate(LIMIT);
-    }
-    hits.sort_unstable_by(order);
+    best(&mut hits);
     let ids = hits
         .into_iter()
         .map(|(_, _, index)| snapshot.ids[index as usize])
         .collect();
     Some((ids, total))
+}
+
+/// A match: score, size and index in the snapshot.
+type Hit = (i32, u64, u32);
+
+/// Keeps the best [`LIMIT`] hits, best first.
+fn best(hits: &mut Vec<Hit>) {
+    let order = |a: &Hit, b: &Hit| b.0.cmp(&a.0).then(b.1.cmp(&a.1));
+    if hits.len() > LIMIT {
+        hits.select_nth_unstable_by(LIMIT - 1, order);
+        hits.truncate(LIMIT);
+    }
+    hits.sort_unstable_by(order);
+}
+
+fn search_range(
+    snapshot: &Snapshot,
+    query: &str,
+    range: std::ops::Range<usize>,
+    cancelled: &AtomicBool,
+) -> Option<(Vec<Hit>, usize)> {
+    let mut matcher = Matcher::new(query);
+    let mut hits = Vec::new();
+    let mut total = 0;
+    for index in range {
+        if index % 16_384 == 0 && cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(score) = matcher.score(snapshot.name(index)) {
+            hits.push((score, snapshot.sizes[index], index as u32));
+            total += 1;
+            // Keeps memory flat for a query that matches nearly everything.
+            if hits.len() >= 8 * LIMIT {
+                best(&mut hits);
+            }
+        }
+    }
+    best(&mut hits);
+    Some((hits, total))
 }
 
 pub(super) struct Find {

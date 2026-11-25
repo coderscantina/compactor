@@ -8,13 +8,14 @@
 
 use compactor_scan::EntryId;
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Subscription, Window, div, px,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::ScanWindow;
 use super::overlay;
-use crate::actions::FilterColumn;
+use crate::actions::{ApplyBasket, CopyPath, FilterColumn};
 use crate::theme::{self, COLUMN_WIDTH, Palette as Colors, ROW_HEIGHT};
 use crate::ui;
 
@@ -150,6 +151,8 @@ pub(super) fn render(this: &ScanWindow, colors: &Colors) -> Vec<AnyElement> {
                     .bg(colors.raised)
                     .border_t_1()
                     .border_color(colors.hairline)
+                    .on_action(|_: &CopyPath, _, _| {})
+                    .on_action(|_: &ApplyBasket, _, _| {})
                     .child(ui::kbd("/", colors))
                     .child(content)
                     .into_any_element(),

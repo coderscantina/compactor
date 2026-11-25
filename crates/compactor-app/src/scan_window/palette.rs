@@ -196,7 +196,7 @@ impl ScanWindow {
         if self.overlay.is_some() {
             self.close_overlay(window, cx);
         }
-        let selection = self.footer_selection(&self.scan.read());
+        let selection = self.footer_selection(&self.scan.read(), window);
         let contexts: Vec<KeyContext> = window.context_stack();
         let commands = COMMANDS
             .iter()

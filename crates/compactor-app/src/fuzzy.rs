@@ -52,10 +52,26 @@ impl Matcher {
             return Some(0);
         }
         self.name.clear();
-        self.name
-            .extend(candidate.chars().flat_map(char::to_lowercase));
-        if !is_subsequence(&self.query, &self.name) {
-            return None;
+        if candidate.is_ascii() {
+            // Most names are ASCII and most don't match: reject those on bytes, before any
+            // lowercasing into the buffer.
+            let bytes = candidate.as_bytes();
+            let mut rest = bytes.iter();
+            let found = self
+                .query
+                .iter()
+                .all(|q| rest.any(|b| char::from(b.to_ascii_lowercase()) == *q));
+            if !found {
+                return None;
+            }
+            self.name
+                .extend(bytes.iter().map(|b| char::from(b.to_ascii_lowercase())));
+        } else {
+            self.name
+                .extend(candidate.chars().flat_map(char::to_lowercase));
+            if !is_subsequence(&self.query, &self.name) {
+                return None;
+            }
         }
         let n = self.name.len();
         self.previous.clear();
@@ -158,6 +174,16 @@ mod tests {
             ranked("Rescan", &["Rescan the whole window", "rescan"]),
             ["rescan", "Rescan the whole window"]
         );
+    }
+
+    #[test]
+    fn names_beyond_ascii_match_too() {
+        let mut matcher = Matcher::new("über");
+        assert!(matcher.score("Übersicht.pdf").is_some());
+        assert_eq!(matcher.score("uber"), None);
+        let mut matcher = Matcher::new("ue");
+        assert!(matcher.score("Übersicht").is_none());
+        assert!(matcher.score("Blue").is_some());
     }
 
     #[test]
