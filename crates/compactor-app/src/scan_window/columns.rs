@@ -6,10 +6,11 @@ use std::ops::Range;
 use compactor_scan::Tree;
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use super::ScanWindow;
+use super::filter::BAR_HEIGHT;
 use super::navigation::{self, Column, Row};
 use super::row::{self, Decoration, RowData};
 use crate::theme::{self, COLUMN_WIDTH, Palette, ROW_HEIGHT};
@@ -41,6 +42,8 @@ pub(super) fn render(
                         .h_full()
                         .border_r_1()
                         .border_color(palette.hairline)
+                        // Room for the filter bar over the column's bottom.
+                        .when(column.filter().is_some(), |column| column.pb(BAR_HEIGHT))
                         .child(
                             uniform_list(
                                 ("column", index),

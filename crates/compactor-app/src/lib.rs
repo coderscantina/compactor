@@ -5,6 +5,8 @@
 pub mod actions;
 pub mod control;
 pub mod format;
+pub mod fuzzy;
+pub mod platform;
 pub mod scan_window;
 pub mod theme;
 pub mod ui;

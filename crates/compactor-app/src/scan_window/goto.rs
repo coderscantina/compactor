@@ -1,0 +1,427 @@
+//! Go to path (Cmd+Shift+G): a field that takes a path, with `~` for the home folder and Tab
+//! completing names from the scan. A path inside the scan opens the columns down to it, one
+//! outside says so under the field. A relative path starts at the scan's root.
+
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+use compactor_scan::{EntryId, Tree};
+use gpui::{
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, Styled, Subscription, Window,
+    div, px,
+};
+use gpui_component::input::InputState;
+
+use super::ScanWindow;
+use super::navigation;
+use super::overlay::{self, Kind, Overlay};
+use crate::actions::GoToPath;
+use crate::theme::{Palette as Colors, TEXT_SM};
+
+/// Replaces a leading `~` with the home folder.
+pub fn expand(text: &str, home: &Path) -> PathBuf {
+    match text.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(text),
+    }
+}
+
+/// `path` with the home folder written as `~`.
+pub fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// Why a path has no entry in the scan.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// The path is not below the scan's root.
+    Outside,
+    /// The scan has no entry `name` in `folder`.
+    Missing { folder: PathBuf, name: String },
+}
+
+/// The components of a path without `.`, with `..` applied.
+fn normal(path: &Path) -> Vec<&OsStr> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => parts.push(name),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    parts
+}
+
+/// A child of `dir` by name: the exact name, or else one that differs only in case, as APFS
+/// usually doesn't tell them apart.
+fn child(tree: &Tree, dir: EntryId, name: &OsStr) -> Option<EntryId> {
+    let mut folded = None;
+    let lower = name.to_string_lossy().to_lowercase();
+    for id in tree.children(dir) {
+        let entry = tree.entry(id)?;
+        if entry.name() == name {
+            return Some(id);
+        }
+        if folded.is_none() && entry.name().to_string_lossy().to_lowercase() == lower {
+            folded = Some(id);
+        }
+    }
+    folded
+}
+
+/// The entry at `path`. A relative path starts at the scan's root.
+pub fn resolve(tree: &Tree, path: &Path) -> Result<EntryId, Miss> {
+    let root_path = tree.path(tree.root()).unwrap_or_default();
+    let full = root_path.join(path);
+    let parts = normal(&full);
+    let depth = normal(&root_path).len();
+    if !parts.starts_with(&normal(&root_path)) {
+        return Err(Miss::Outside);
+    }
+    let mut id = tree.root();
+    let mut folder = root_path.clone();
+    for name in &parts[depth..] {
+        id = child(tree, id, name).ok_or_else(|| Miss::Missing {
+            folder: folder.clone(),
+            name: name.to_string_lossy().into_owned(),
+        })?;
+        folder.push(name);
+    }
+    Ok(id)
+}
+
+/// The text after Tab, and the names it could still become when more than one fits.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub text: String,
+    pub candidates: Vec<String>,
+}
+
+/// Completes the last part of `text` from the names in its folder. `None` when the folder isn't
+/// in the scan or nothing starts with that part.
+pub fn complete(tree: &Tree, text: &str, home: &Path) -> Option<Completion> {
+    if text == "~" {
+        return Some(Completion {
+            text: "~/".into(),
+            candidates: Vec::new(),
+        });
+    }
+    let (head, partial) = match text.rfind('/') {
+        Some(slash) => text.split_at(slash + 1),
+        None => ("", text),
+    };
+    let dir = resolve(tree, &expand(head, home)).ok()?;
+    let lower = partial.to_lowercase();
+    let mut names: Vec<(String, EntryId)> = tree
+        .children(dir)
+        .filter_map(|id| {
+            let name = tree.entry(id)?.name().to_string_lossy().into_owned();
+            name.to_lowercase()
+                .starts_with(&lower)
+                .then_some((name, id))
+        })
+        .collect();
+    names.sort_by_key(|(name, _)| name.to_lowercase());
+    let completed = match names.as_slice() {
+        [] => return None,
+        [(name, id)] if navigation::opens(tree, *id) => format!("{name}/"),
+        [(name, _)] => name.clone(),
+        [(first, _), rest @ ..] => {
+            let mut prefix: Vec<char> = first.chars().collect();
+            for (name, _) in rest {
+                let common = prefix
+                    .iter()
+                    .zip(name.chars())
+                    .take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
+                    .count();
+                prefix.truncate(common);
+            }
+            let prefix: String = prefix.into_iter().collect();
+            if prefix.chars().count() > partial.chars().count() {
+                prefix
+            } else {
+                partial.to_string()
+            }
+        }
+    };
+    Some(Completion {
+        text: format!("{head}{completed}"),
+        candidates: if names.len() > 1 {
+            names.into_iter().map(|(name, _)| name).collect()
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// Candidates listed under the field after an ambiguous Tab.
+const CANDIDATES: usize = 8;
+
+pub(super) struct GoTo {
+    pub(super) input: Entity<InputState>,
+    error: Option<String>,
+    candidates: Vec<String>,
+    _field: Subscription,
+}
+
+impl GoTo {
+    pub(super) fn edited(&mut self) {
+        self.error = None;
+        self.candidates.clear();
+    }
+
+    pub(super) fn describe(&self, cx: &App) -> String {
+        format!(
+            " overlay=goto text={:?} error={:?} candidates={}",
+            overlay::text(&self.input, cx),
+            self.error.as_deref().unwrap_or(""),
+            self.candidates.join(","),
+        )
+    }
+
+    pub(super) fn render(&self, colors: &Colors) -> Option<AnyElement> {
+        if let Some(error) = &self.error {
+            return Some(overlay::note(error.clone(), colors.danger).into_any_element());
+        }
+        if self.candidates.is_empty() {
+            return None;
+        }
+        let more = self.candidates.len().saturating_sub(CANDIDATES);
+        Some(
+            div()
+                .py(px(6.))
+                .text_size(TEXT_SM)
+                .text_color(colors.muted)
+                .children(
+                    self.candidates
+                        .iter()
+                        .take(CANDIDATES)
+                        .map(|name| div().px(px(16.)).py(px(3.)).truncate().child(name.clone())),
+                )
+                .children((more > 0).then(|| {
+                    div()
+                        .px(px(16.))
+                        .py(px(3.))
+                        .text_color(colors.faint)
+                        .child(format!("and {more} more"))
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+impl ScanWindow {
+    fn goto_mut(&mut self) -> Option<&mut GoTo> {
+        match &mut self.overlay {
+            Some(Overlay {
+                kind: Kind::GoTo(goto),
+                ..
+            }) => Some(goto),
+            _ => None,
+        }
+    }
+
+    pub(super) fn go_to_path(&mut self, _: &GoToPath, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(goto) = self.goto_mut() {
+            let input = goto.input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        // Starts at the focused column's folder, ready for Tab.
+        let start = {
+            let tree = self.scan.read();
+            tree.path(self.navigator.active_column().dir())
+                .map(|path| {
+                    let text = tilde(&path, &home());
+                    if text.ends_with('/') {
+                        text
+                    } else {
+                        format!("{text}/")
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let (input, field) = overlay::field("A path, such as ~/Library/Caches", &start, window, cx);
+        let goto = GoTo {
+            input,
+            error: None,
+            candidates: Vec::new(),
+            _field: field,
+        };
+        self.open_overlay(Kind::GoTo(goto), window, cx);
+    }
+
+    pub(super) fn complete_typed_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(goto) = self.goto_mut() else {
+            return;
+        };
+        let input = goto.input.clone();
+        let text = overlay::text(&input, cx);
+        let completion = complete(&self.scan.read(), &text, &home());
+        let Some(goto) = self.goto_mut() else {
+            return;
+        };
+        match completion {
+            Some(completion) => {
+                goto.error = None;
+                goto.candidates = completion.candidates;
+                if completion.text != text {
+                    input.update(cx, |input, cx| input.set_value(completion.text, window, cx));
+                }
+            }
+            None => goto.error = Some("No name in the scan starts like that".into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn go_to_typed_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(goto) = self.goto_mut() else {
+            return;
+        };
+        let text = overlay::text(&goto.input, cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        let home = home();
+        let found = {
+            let tree = self.scan.read();
+            resolve(&tree, &expand(text.trim(), &home)).map_err(|miss| match miss {
+                Miss::Outside => format!(
+                    "Outside this scan of {}",
+                    tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
+                ),
+                Miss::Missing { folder, name } => {
+                    format!(
+                        "The scan has nothing named {name:?} in {}",
+                        tilde(&folder, &home)
+                    )
+                }
+            })
+        };
+        match found {
+            Ok(id) => {
+                self.close_overlay_to_columns(window, cx);
+                self.navigate_to(id, cx);
+            }
+            Err(error) => {
+                if let Some(goto) = self.goto_mut() {
+                    goto.error = Some(error);
+                    goto.candidates.clear();
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compactor_scan::TreeBuilder;
+
+    use super::*;
+
+    fn sample() -> Tree {
+        TreeBuilder::new("/Users/me")
+            .file("Library/Caches/com.apple.x/data", 10, 10)
+            .file("Library/Caches/Homebrew/a.tar", 20, 20)
+            .file("Library/Containers/c", 5, 5)
+            .file("Development/compactor/target/debug/app", 40, 40)
+            .file("notes.txt", 1, 1)
+            .build()
+    }
+
+    const HOME: &str = "/Users/me";
+
+    fn path_of(tree: &Tree, id: EntryId) -> String {
+        tree.path(id).unwrap().display().to_string()
+    }
+
+    #[test]
+    fn a_nested_path_resolves_with_or_without_a_tilde() {
+        let tree = sample();
+        let home = Path::new(HOME);
+        for text in [
+            "~/Development/compactor/target/debug",
+            "/Users/me/Development/compactor/target/debug/",
+            "Development/./compactor/target/debug",
+            "~/development/Compactor/target/debug",
+        ] {
+            let id = resolve(&tree, &expand(text, home)).unwrap();
+            assert_eq!(
+                path_of(&tree, id),
+                "/Users/me/Development/compactor/target/debug",
+                "{text}"
+            );
+        }
+        assert_eq!(resolve(&tree, &expand("~", home)), Ok(tree.root()));
+    }
+
+    #[test]
+    fn says_when_a_path_is_outside_or_missing() {
+        let tree = sample();
+        let home = Path::new(HOME);
+        assert_eq!(
+            resolve(&tree, Path::new("/Applications")),
+            Err(Miss::Outside)
+        );
+        assert_eq!(
+            resolve(&tree, Path::new("/Users/meagain")),
+            Err(Miss::Outside)
+        );
+        assert_eq!(resolve(&tree, &expand("~/..", home)), Err(Miss::Outside));
+        assert_eq!(
+            resolve(&tree, &expand("~/Library/Nope/x", home)),
+            Err(Miss::Missing {
+                folder: PathBuf::from("/Users/me/Library"),
+                name: "Nope".into()
+            })
+        );
+    }
+
+    #[test]
+    fn tab_completes_names_from_the_scan() {
+        let tree = sample();
+        let home = Path::new(HOME);
+        let complete = |text: &str| complete(&tree, text, home);
+        assert_eq!(complete("~").unwrap().text, "~/");
+        // One match: the whole name, with a slash for a folder.
+        assert_eq!(complete("~/Dev").unwrap().text, "~/Development/");
+        assert_eq!(complete("~/no").unwrap().text, "~/notes.txt");
+        // Several: as far as they agree, ignoring case, and the names to choose from.
+        assert_eq!(
+            complete("~/Library/C"),
+            Some(Completion {
+                text: "~/Library/C".into(),
+                candidates: vec!["Caches".into(), "Containers".into()],
+            })
+        );
+        assert_eq!(
+            complete("~/Library/Caches/").unwrap().candidates,
+            ["com.apple.x", "Homebrew"]
+        );
+        assert_eq!(
+            complete("~/Library/caches/h").unwrap().text,
+            "~/Library/caches/Homebrew/"
+        );
+        assert_eq!(
+            complete("/Users/me/Lib").unwrap().text,
+            "/Users/me/Library/"
+        );
+        assert_eq!(complete("~/zzz"), None);
+        assert_eq!(complete("/Applications/"), None);
+    }
+}

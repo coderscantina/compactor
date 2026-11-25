@@ -31,6 +31,8 @@ pub struct Column {
     selected: Option<Row>,
     /// Where the selection was, so a removed entry hands it to the row that took its place.
     selected_index: usize,
+    /// Only rows whose lowercased name contains this show. Sizes and shares are not affected.
+    filter: Option<String>,
 }
 
 impl Column {
@@ -43,6 +45,7 @@ impl Column {
             not_accounted_for: None,
             selected: None,
             selected_index: 0,
+            filter: None,
         };
         column.resort(tree, mode);
         column
@@ -60,7 +63,29 @@ impl Column {
 
     /// The number of rows, the synthetic one included.
     pub fn len(&self) -> usize {
-        self.rows.len() + usize::from(self.not_accounted_for.is_some())
+        self.rows.len() + usize::from(self.shows_not_accounted_for())
+    }
+
+    /// The column filter, lowercased.
+    pub fn filter(&self) -> Option<&str> {
+        self.filter.as_deref()
+    }
+
+    fn passes(&self, name: &str) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| name.to_lowercase().contains(filter.as_str()))
+    }
+
+    fn passes_entry(&self, tree: &Tree, id: EntryId) -> bool {
+        self.filter.is_none()
+            || tree
+                .entry(id)
+                .is_some_and(|entry| self.passes(&entry.name().to_string_lossy()))
+    }
+
+    fn shows_not_accounted_for(&self) -> bool {
+        self.not_accounted_for.is_some() && self.passes(NOT_ACCOUNTED_FOR)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -70,12 +95,13 @@ impl Column {
     pub fn row(&self, index: usize) -> Option<Row> {
         match self.rows.get(index) {
             Some(id) => Some(Row::Entry(*id)),
-            None => (index == self.rows.len() && self.not_accounted_for.is_some())
+            None => (index == self.rows.len() && self.shows_not_accounted_for())
                 .then_some(Row::NotAccountedFor),
         }
     }
 
-    /// The size of the "Not accounted for" row when this column shows it.
+    /// The size of the "Not accounted for" row on the root column of a volume, also while a
+    /// filter hides the row: shares stay relative to the whole folder.
     pub fn not_accounted_for(&self) -> Option<u64> {
         self.not_accounted_for
     }
@@ -113,6 +139,13 @@ impl Column {
     fn resort(&mut self, tree: &Tree, mode: SizeMode) {
         self.rows = tree.children_by_size(self.dir, mode);
         self.known = self.rows.iter().copied().collect();
+        if self.filter.is_some() {
+            let rows = std::mem::take(&mut self.rows);
+            self.rows = rows
+                .into_iter()
+                .filter(|id| self.passes_entry(tree, *id))
+                .collect();
+        }
         self.items_seen = items(tree, self.dir);
         self.update_not_accounted_for(tree);
     }
@@ -128,7 +161,7 @@ impl Column {
         let items = items(tree, self.dir);
         if removed || items != self.items_seen {
             for child in tree.children(self.dir) {
-                if self.known.insert(child) {
+                if self.known.insert(child) && self.passes_entry(tree, child) {
                     self.rows.push(child);
                 }
             }
@@ -150,9 +183,7 @@ impl Column {
         let index = match self.selected {
             None => return true,
             Some(Row::Entry(id)) => self.rows.iter().position(|row| *row == id),
-            Some(Row::NotAccountedFor) => {
-                self.not_accounted_for.is_some().then_some(self.rows.len())
-            }
+            Some(Row::NotAccountedFor) => self.shows_not_accounted_for().then_some(self.rows.len()),
         };
         match index {
             Some(index) => {
@@ -163,6 +194,9 @@ impl Column {
         }
     }
 }
+
+/// The synthetic row's name, which the column filter matches like any other.
+pub const NOT_ACCOUNTED_FOR: &str = "Not accounted for";
 
 fn items(tree: &Tree, dir: EntryId) -> u64 {
     tree.entry(dir).map_or(0, |entry| entry.items())
@@ -340,6 +374,37 @@ impl Navigator {
         self.columns = columns;
         self.sync_preview(tree);
         true
+    }
+
+    /// Narrows the focused column to the rows whose name contains `filter`, ignoring case. An
+    /// empty filter or `None` shows every row again. The selection stays when its row still
+    /// shows, otherwise the row the user last chose there when it shows, otherwise the first.
+    pub fn set_filter(&mut self, tree: &Tree, filter: Option<&str>) {
+        let filter = filter
+            .filter(|filter| !filter.is_empty())
+            .map(str::to_lowercase);
+        let mode = self.mode;
+        let column = &mut self.columns[self.active];
+        if column.filter == filter {
+            return;
+        }
+        column.filter = filter;
+        column.resort(tree, mode);
+        let kept = (column.selected.is_some() && column.reindex())
+            || self
+                .remembered
+                .get(&column.dir)
+                .is_some_and(|id| column.select_entry(*id));
+        if !kept {
+            if column.is_empty() {
+                column.selected = None;
+            } else {
+                column.select(0);
+            }
+        }
+        self.held = None;
+        self.moved = true;
+        self.sync_preview(tree);
     }
 
     /// Switches the size mode and re-sorts every column.
@@ -658,6 +723,49 @@ mod tests {
         );
         assert!(nav.navigate_to(&tree, tree.root()));
         assert_eq!(nav.active(), 0);
+    }
+
+    #[test]
+    fn a_filter_narrows_the_focused_column_and_keeps_the_shares() {
+        let tree = TreeBuilder::new("/Volumes/Test")
+            .file("Big/x", 500, 500)
+            .file("bigger", 900, 900)
+            .file("small", 100, 100)
+            .volume(Volume {
+                mount_point: "/Volumes/Test".into(),
+                capacity: 10_000,
+                used: 4000,
+                free: 6000,
+                purgeable: None,
+            })
+            .build();
+        let mut nav = Navigator::new(&tree, SizeMode::Disk);
+        assert!(nav.move_by(&tree, 1));
+        assert_eq!(name(&tree, nav.selected()), "Big");
+        nav.set_filter(&tree, Some("BIG"));
+        assert_eq!(names(&tree, &nav.columns()[0]), ["bigger", "Big"]);
+        assert_eq!(nav.columns()[0].filter(), Some("big"));
+        // The selection stays on its row, which moved, and its folder is still previewed.
+        assert_eq!(name(&tree, nav.selected()), "Big");
+        assert_eq!(dirs(&tree, &nav), ["/Volumes/Test", "/Volumes/Test/Big"]);
+        // The hidden row's space still counts for the shares.
+        assert_eq!(nav.columns()[0].not_accounted_for(), Some(2500));
+        nav.set_filter(&tree, Some("sm"));
+        assert_eq!(names(&tree, &nav.columns()[0]), ["small"]);
+        assert_eq!(name(&tree, nav.selected()), "small");
+        nav.set_filter(&tree, Some("accounted"));
+        assert_eq!(nav.selected(), Some(Row::NotAccountedFor));
+        nav.set_filter(&tree, Some("zzz"));
+        assert!(nav.columns()[0].is_empty());
+        assert_eq!(nav.selected(), None);
+        // Back to the row last chosen by hand once it shows again.
+        nav.set_filter(&tree, Some("big"));
+        assert_eq!(name(&tree, nav.selected()), "Big");
+        nav.set_filter(&tree, None);
+        assert_eq!(
+            names(&tree, &nav.columns()[0]),
+            ["bigger", "Big", "small", "<not accounted for>"]
+        );
     }
 
     #[test]

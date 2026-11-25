@@ -6,9 +6,12 @@
 //! - `windows`: `ok` and one `<id>:<title>` per window.
 //! - `keys <id> <keystroke>...`: presses each keystroke in that window, such as `j`, `right`,
 //!   `cmd-i` or `cmd-shift-r`.
+//! - `type <id> <text>`: types the rest of the line into the window, one keystroke per
+//!   character, as into a focused text field.
 //! - `size <id> <width> <height>`: resizes the window's content.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
-//! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection.
+//! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection, and
+//!   the open overlay with its text and results, the column filter and find's latency.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
 //!
 //! Nothing here deletes or changes files; the scan window has no delete path.
@@ -125,6 +128,10 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
         ["keys", id, keys @ ..] => {
             in_window(id, cx, |window, cx| press(keys, window, cx)).and_then(|pressed| pressed)
         }
+        ["type", id, words @ ..] => {
+            let text = words.join(" ");
+            in_window(id, cx, |window, cx| type_text(&text, window, cx))
+        }
         ["size", id, width, height] => match (width.parse::<f32>(), height.parse::<f32>()) {
             (Ok(width), Ok(height)) => in_window(id, cx, |window, _| {
                 window.resize(size(px(width), px(height)));
@@ -200,6 +207,29 @@ fn press(keys: &[&str], window: &mut Window, cx: &mut App) -> Reply {
     Ok(String::new())
 }
 
+/// Types `text` one character at a time. The request's words come joined by single spaces.
+fn type_text(text: &str, window: &mut Window, cx: &mut App) -> String {
+    for character in text.chars() {
+        let key = character.to_string();
+        window.dispatch_keystroke(
+            Keystroke {
+                key: if character == ' ' {
+                    "space".into()
+                } else {
+                    key.to_lowercase()
+                },
+                key_char: Some(key),
+                modifiers: Modifiers {
+                    shift: character.is_uppercase(),
+                    ..Modifiers::default()
+                },
+            },
+            cx,
+        );
+    }
+    String::new()
+}
+
 /// Parses `cmd-shift-r`, `space` or `j` the way the key map writes them.
 fn keystroke(text: &str) -> Result<Keystroke, String> {
     let mut parts: Vec<&str> = text.split('-').collect();
@@ -242,7 +272,7 @@ fn state(window: &mut Window, cx: &mut App) -> Reply {
         .clone()
         .downcast::<ScanWindow>()
         .map_err(|_| "not a scan window".to_string())?;
-    Ok(view.read(cx).describe())
+    Ok(view.read(cx).describe(cx))
 }
 
 /// Runs `f` in the window with this id, or says that there is none.

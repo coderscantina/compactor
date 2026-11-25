@@ -1,0 +1,569 @@
+//! Fuzzy find across the whole scan (Cmd+F): results by match quality, then size, each with its
+//! parent folder and size. Enter opens the columns down to the result.
+//!
+//! The window never searches the tree itself. Opening find copies the names into a [`Snapshot`],
+//! a few thousand entries per step on the main thread so the read lock is held briefly, as the
+//! scanner's locking rule asks. Each keystroke cancels the running search and starts a new one
+//! on a background thread over the snapshot. While a scan runs the snapshot is taken again every
+//! second, so new entries become findable.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use compactor_scan::{EntryId, SizeMode, Tree};
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
+};
+use gpui_component::input::InputState;
+
+use super::ScanWindow;
+use super::overlay::{self, Kind, Overlay};
+use crate::actions::FindInScan;
+use crate::format;
+use crate::fuzzy::Matcher;
+use crate::theme::{self, Palette as Colors, TEXT_SM};
+use crate::ui;
+
+/// The most results the list shows.
+pub const LIMIT: usize = 200;
+/// Entries copied per step of a snapshot, with the read lock held.
+const STEP: usize = 20_000;
+/// How often the snapshot is taken again while a scan runs.
+const REFRESH: Duration = Duration::from_secs(1);
+const RESULT_HEIGHT: Pixels = px(48.);
+
+/// The names of a scan with their ids and sizes, for searching off the main thread.
+pub struct Snapshot {
+    names: String,
+    /// Where each name ends in `names`.
+    ends: Vec<u32>,
+    ids: Vec<EntryId>,
+    sizes: Vec<u64>,
+}
+
+impl Snapshot {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    fn name(&self, index: usize) -> &str {
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
+        &self.names[start..self.ends[index] as usize]
+    }
+}
+
+/// Copies a tree into a [`Snapshot`] in steps, depth first, every entry but the root.
+pub struct SnapshotBuilder {
+    snapshot: Snapshot,
+    stack: Vec<EntryId>,
+    mode: SizeMode,
+}
+
+impl SnapshotBuilder {
+    pub fn new(tree: &Tree, mode: SizeMode) -> SnapshotBuilder {
+        SnapshotBuilder {
+            snapshot: Snapshot {
+                names: String::new(),
+                ends: Vec::new(),
+                ids: Vec::new(),
+                sizes: Vec::new(),
+            },
+            stack: tree.children(tree.root()).collect(),
+            mode,
+        }
+    }
+
+    /// Copies up to `limit` entries. `true` once every entry is copied. Entries removed between
+    /// steps are skipped.
+    pub fn step(&mut self, tree: &Tree, limit: usize) -> bool {
+        for _ in 0..limit {
+            let Some(id) = self.stack.pop() else {
+                return true;
+            };
+            let Some(entry) = tree.entry(id) else {
+                continue;
+            };
+            let snapshot = &mut self.snapshot;
+            snapshot.names.push_str(&entry.name().to_string_lossy());
+            snapshot.ends.push(snapshot.names.len() as u32);
+            snapshot.ids.push(id);
+            snapshot.sizes.push(entry.size(self.mode));
+            self.stack.extend(tree.children(id));
+        }
+        self.stack.is_empty()
+    }
+
+    pub fn finish(self) -> Snapshot {
+        self.snapshot
+    }
+}
+
+/// The best [`LIMIT`] matches of `query`, by score then size, and how many matched in all.
+/// `None` when cancelled.
+pub fn search(
+    snapshot: &Snapshot,
+    query: &str,
+    cancelled: &AtomicBool,
+) -> Option<(Vec<EntryId>, usize)> {
+    let mut matcher = Matcher::new(query);
+    let mut hits: Vec<(i32, u64, u32)> = Vec::new();
+    for index in 0..snapshot.len() {
+        if index % 65_536 == 0 && cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(score) = matcher.score(snapshot.name(index)) {
+            hits.push((score, snapshot.sizes[index], index as u32));
+        }
+    }
+    let total = hits.len();
+    let order = |a: &(i32, u64, u32), b: &(i32, u64, u32)| b.0.cmp(&a.0).then(b.1.cmp(&a.1));
+    if hits.len() > LIMIT {
+        hits.select_nth_unstable_by(LIMIT - 1, order);
+        hits.truncate(LIMIT);
+    }
+    hits.sort_unstable_by(order);
+    let ids = hits
+        .into_iter()
+        .map(|(_, _, index)| snapshot.ids[index as usize])
+        .collect();
+    Some((ids, total))
+}
+
+pub(super) struct Find {
+    pub(super) input: Entity<InputState>,
+    snapshot: Option<Arc<Snapshot>>,
+    _snapshots: Task<()>,
+    search: Option<Task<()>>,
+    cancel: Arc<AtomicBool>,
+    /// Counts searches, so a late result of an earlier query is dropped.
+    generation: u64,
+    results: Vec<EntryId>,
+    total: usize,
+    /// The query the results are for.
+    searched: String,
+    selected: usize,
+    list: UniformListScrollHandle,
+    /// When the query last changed, until its results arrive.
+    typed: Option<Instant>,
+    /// From the last keystroke to its results.
+    latency: Option<Duration>,
+    /// How long the last snapshot took, and its longest step on the main thread.
+    snapshot_time: Option<(Duration, Duration)>,
+    _field: Subscription,
+}
+
+impl Find {
+    pub(super) fn query_changed(&mut self, cx: &mut Context<ScanWindow>) {
+        self.typed = Some(Instant::now());
+        self.run(cx);
+    }
+
+    /// Cancels the running search and searches the snapshot for the field's text.
+    fn run(&mut self, cx: &mut Context<ScanWindow>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.generation += 1;
+        let query = overlay::text(&self.input, cx);
+        if query.trim().is_empty() {
+            self.search = None;
+            self.results.clear();
+            self.total = 0;
+            self.searched = query;
+            self.typed = None;
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            // The snapshot runs the query when it is ready.
+            return;
+        };
+        let cancel = self.cancel.clone();
+        let generation = self.generation;
+        self.search = Some(cx.spawn(async move |this, cx| {
+            let searched = query.clone();
+            let found = cx
+                .background_spawn(async move { search(&snapshot, &query, &cancel) })
+                .await;
+            let Some((results, total)) = found else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(find) = this.find_mut() else {
+                    return;
+                };
+                if find.generation != generation {
+                    return;
+                }
+                if find.searched != searched {
+                    find.selected = 0;
+                    find.list.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                find.selected = find.selected.min(results.len().saturating_sub(1));
+                find.results = results;
+                find.total = total;
+                find.searched = searched;
+                if let Some(typed) = find.typed.take() {
+                    find.latency = Some(typed.elapsed());
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn move_by(&mut self, delta: isize) {
+        if self.results.is_empty() {
+            return;
+        }
+        self.selected = self
+            .selected
+            .saturating_add_signed(delta)
+            .min(self.results.len() - 1);
+        self.list
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+    }
+
+    fn selected_entry(&self) -> Option<EntryId> {
+        self.results.get(self.selected).copied()
+    }
+
+    pub(super) fn describe(&self, tree: &Tree, cx: &App) -> String {
+        let first = self
+            .selected_entry()
+            .and_then(|id| tree.path(id))
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        format!(
+            " overlay=find query={:?} snapshot={} snapshot_ms={} results={} total={} latency_ms={} selected={first}",
+            overlay::text(&self.input, cx),
+            self.snapshot.as_ref().map_or(0, |snapshot| snapshot.len()),
+            self.snapshot_time
+                .map_or_else(String::new, |(total, step)| format!(
+                    "{:.0}/step{:.1}",
+                    total.as_secs_f64() * 1e3,
+                    step.as_secs_f64() * 1e3
+                )),
+            self.results.len(),
+            self.total,
+            self.latency.map_or_else(String::new, |latency| format!(
+                "{:.1}",
+                latency.as_secs_f64() * 1e3
+            )),
+        )
+    }
+
+    pub(super) fn render(
+        &self,
+        this: &ScanWindow,
+        height: Pixels,
+        colors: &Colors,
+        cx: &mut Context<ScanWindow>,
+    ) -> Option<AnyElement> {
+        let query = overlay::text(&self.input, cx);
+        if query.trim().is_empty() {
+            let items = {
+                let tree = this.scan.read();
+                tree.entry(tree.root()).map_or(0, |root| root.items())
+            };
+            return Some(
+                overlay::note(
+                    format!("Find by name among {}", format::items(items)),
+                    colors.muted,
+                )
+                .into_any_element(),
+            );
+        }
+        if self.snapshot.is_none() {
+            return Some(overlay::note("Reading names…", colors.muted).into_any_element());
+        }
+        if self.results.is_empty() {
+            let text = if self.searched == query {
+                "Nothing matches"
+            } else {
+                "Searching…"
+            };
+            return Some(overlay::note(text, colors.muted).into_any_element());
+        }
+        let entity = cx.entity();
+        let list = uniform_list("find-results", self.results.len(), move |range, _, cx| {
+            let this = entity.read(cx);
+            let Some(find) = this.find() else {
+                return Vec::new();
+            };
+            let colors = theme::palette(cx);
+            let mode = this.size_mode();
+            let tree = this.scan.read();
+            range
+                .map(|index| {
+                    let Some(entry) = find.results.get(index).and_then(|id| tree.entry(*id)) else {
+                        return div().h(RESULT_HEIGHT).into_any_element();
+                    };
+                    let parent = entry
+                        .parent()
+                        .and_then(|parent| tree.path(parent))
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default();
+                    let selected = index == find.selected;
+                    let weak = entity.downgrade();
+                    div()
+                        .id(("result", index))
+                        .w_full()
+                        .h(RESULT_HEIGHT)
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .rounded(theme::RADIUS)
+                        .when(selected, |row| row.bg(colors.selection))
+                        .when(!selected, |row| row.hover(|style| style.bg(colors.hover)))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                if let Some(find) = this.find_mut() {
+                                    find.selected = index;
+                                }
+                                this.jump_to_find_selection(window, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(if selected {
+                                            colors.strong
+                                        } else {
+                                            colors.text
+                                        })
+                                        .child(entry.name().to_string_lossy().into_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(TEXT_SM)
+                                        .text_color(colors.muted)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis_start()
+                                        .child(parent),
+                                ),
+                        )
+                        .child(
+                            ui::figure(format::size(entry.size(mode)))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.strong),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        })
+        .track_scroll(&self.list)
+        .h((RESULT_HEIGHT * self.results.len() as f32 + px(12.)).min(height - px(36.)))
+        .p(px(6.));
+        let count = if self.total > self.results.len() {
+            format!(
+                "{} matches, the first {} shown",
+                format::count(self.total as u64),
+                self.results.len()
+            )
+        } else if self.total == 1 {
+            "1 match".to_string()
+        } else {
+            format!("{} matches", format::count(self.total as u64))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .child(list)
+                .child(
+                    overlay::note(count, colors.muted)
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(colors.hairline),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl ScanWindow {
+    fn find(&self) -> Option<&Find> {
+        match &self.overlay {
+            Some(Overlay {
+                kind: Kind::Find(find),
+                ..
+            }) => Some(find),
+            _ => None,
+        }
+    }
+
+    fn find_mut(&mut self) -> Option<&mut Find> {
+        match &mut self.overlay {
+            Some(Overlay {
+                kind: Kind::Find(find),
+                ..
+            }) => Some(find),
+            _ => None,
+        }
+    }
+
+    pub(super) fn find_in_scan(
+        &mut self,
+        _: &FindInScan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(find) = self.find() {
+            let input = find.input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        let (input, field) = overlay::field("Find by name", "", window, cx);
+        let find = Find {
+            input,
+            snapshot: None,
+            _snapshots: snapshots(cx),
+            search: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            generation: 0,
+            results: Vec::new(),
+            total: 0,
+            searched: String::new(),
+            selected: 0,
+            list: UniformListScrollHandle::new(),
+            typed: None,
+            latency: None,
+            snapshot_time: None,
+            _field: field,
+        };
+        self.open_overlay(Kind::Find(find), window, cx);
+    }
+
+    pub(super) fn jump_to_find_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.find().and_then(Find::selected_entry) else {
+            return;
+        };
+        self.close_overlay_to_columns(window, cx);
+        self.navigate_to(id, cx);
+    }
+}
+
+/// Takes the snapshot in steps, runs the current query on it, and takes it again every second
+/// while a scan runs. Ends when find closes, as the task is dropped with it.
+fn snapshots(cx: &mut Context<ScanWindow>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            let mut builder = None;
+            let started = Instant::now();
+            let mut longest = Duration::ZERO;
+            loop {
+                let step = Instant::now();
+                let Ok(done) = this.update(cx, |this, _| {
+                    let tree = this.scan.read();
+                    builder
+                        .get_or_insert_with(|| SnapshotBuilder::new(&tree, this.size_mode()))
+                        .step(&tree, STEP)
+                }) else {
+                    return;
+                };
+                longest = longest.max(step.elapsed());
+                if done {
+                    break;
+                }
+                // Lets the window draw a frame between steps.
+                cx.background_executor().timer(Duration::ZERO).await;
+            }
+            let Some(builder) = builder else {
+                return;
+            };
+            let snapshot = Arc::new(builder.finish());
+            let Ok(scanning) = this.update(cx, |this, cx| {
+                let scanning = this.is_scanning();
+                if let Some(find) = this.find_mut() {
+                    find.snapshot = Some(snapshot);
+                    find.snapshot_time = Some((started.elapsed(), longest));
+                    find.run(cx);
+                    cx.notify();
+                }
+                scanning
+            }) else {
+                return;
+            };
+            if !scanning {
+                return;
+            }
+            cx.background_executor().timer(REFRESH).await;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use compactor_scan::TreeBuilder;
+
+    use super::*;
+
+    fn snapshot(tree: &Tree) -> Snapshot {
+        let mut builder = SnapshotBuilder::new(tree, SizeMode::Disk);
+        // Small steps, as the window takes them.
+        while !builder.step(tree, 2) {}
+        builder.finish()
+    }
+
+    fn names(tree: &Tree, ids: &[EntryId]) -> Vec<String> {
+        ids.iter()
+            .map(|id| tree.path(*id).unwrap().display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn ranks_by_match_quality_then_size() {
+        let tree = TreeBuilder::new("/r")
+            .file("a/node_modules/x", 10, 10)
+            .file("b/node_modules/x", 500, 500)
+            .file("c/no_demo.txt", 900, 900)
+            .file("notes", 5, 5)
+            .build();
+        let snapshot = snapshot(&tree);
+        assert_eq!(snapshot.len(), 9);
+        let (ids, total) = search(&snapshot, "node", &AtomicBool::new(false)).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(
+            names(&tree, &ids),
+            ["/r/b/node_modules", "/r/a/node_modules", "/r/c/no_demo.txt"]
+        );
+    }
+
+    #[test]
+    fn keeps_the_best_results_up_to_the_limit() {
+        let mut builder = TreeBuilder::new("/r");
+        for index in 0..LIMIT + 50 {
+            builder = builder.file(format!("file{index}"), index as u64, 1);
+        }
+        let tree = builder.build();
+        let (ids, total) = search(&snapshot(&tree), "file", &AtomicBool::new(false)).unwrap();
+        assert_eq!(total, LIMIT + 50);
+        assert_eq!(ids.len(), LIMIT);
+        let sizes: Vec<u64> = ids
+            .iter()
+            .map(|id| tree.entry(*id).unwrap().size(SizeMode::Disk))
+            .collect();
+        assert_eq!(sizes[0], (LIMIT + 49) as u64);
+        assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]));
+    }
+
+    #[test]
+    fn a_cancelled_search_returns_nothing() {
+        let tree = TreeBuilder::new("/r").file("a", 1, 1).build();
+        assert!(search(&snapshot(&tree), "a", &AtomicBool::new(true)).is_none());
+    }
+}

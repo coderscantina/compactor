@@ -13,15 +13,24 @@
 //! - the basket: [`ScanWindow::set_basket`] fills the panel slot on the right;
 //! - focus: [`ScanWindow::columns_focus`].
 //!
+//! The finding tools and the actions on the selection live in their own modules: the command
+//! palette, find, go to path, the column filter and the commands, drawn over the window.
+//!
 //! Scan events arrive from the scanner's thread through a channel and only mark the window
 //! dirty. The next frame applies them once, reading the tree for that frame only, and re-sorts
 //! the columns at most twice a second while a scan runs.
 
 mod basket_slot;
 mod columns;
+mod commands;
+mod filter;
+pub mod find;
 mod footer;
+pub mod goto;
 mod header;
 pub mod navigation;
+mod overlay;
+mod palette;
 mod path_bar;
 pub mod row;
 
@@ -115,6 +124,10 @@ pub struct ScanWindow {
     decorators: Vec<Decorator>,
     basket: BasketSlot,
     detail: path_bar::Detail,
+    /// The palette, find or go to path, when one is open.
+    overlay: Option<overlay::Overlay>,
+    /// The column filter's field while it is shown.
+    filter: Option<filter::FilterField>,
     _events: Task<()>,
     _appearance: Subscription,
 }
@@ -166,6 +179,8 @@ impl ScanWindow {
             decorators: Vec::new(),
             basket: BasketSlot::default(),
             detail: path_bar::Detail::default(),
+            overlay: None,
+            filter: None,
             _events: pump,
             _appearance: appearance,
         };
@@ -285,7 +300,7 @@ impl ScanWindow {
     }
 
     /// The window's state in one line, for the control channel.
-    pub fn describe(&self) -> String {
+    pub fn describe(&self, cx: &App) -> String {
         let tree = self.scan.read();
         let selected = match self.navigator.selected() {
             Some(Row::Entry(id)) => tree
@@ -298,12 +313,14 @@ impl ScanWindow {
             SizeMode::Disk => "disk",
             SizeMode::Logical => "logical",
         };
+        let items = tree.entry(tree.root()).map_or(0, |root| root.items());
+        drop(tree);
         format!(
-            "columns={} active={} mode={mode} jobs={} items={} selected={selected}",
+            "columns={} active={} mode={mode} jobs={} items={items} selected={selected}{}",
             self.navigator.columns().len(),
             self.navigator.active(),
             self.jobs.len(),
-            tree.entry(tree.root()).map_or(0, |root| root.items()),
+            self.describe_overlay(cx),
         )
     }
 
@@ -494,6 +511,7 @@ impl Render for ScanWindow {
         self.sync_lists();
         self.keep_columns_in_view(window);
         path_bar::request(self, cx);
+        self.quick_look_follow();
         let palette = theme::palette(cx);
         let entity = cx.entity();
         let (header, path_bar, selection) = {
@@ -513,6 +531,7 @@ impl Render for ScanWindow {
             .text_color(palette.text)
             .font_family(theme::SANS)
             .text_size(theme::TEXT_BASE)
+            .relative()
             .key_context(WINDOW)
             .on_action(cx.listener(Self::toggle_size_mode))
             .on_action(cx.listener(Self::rescan_all))
@@ -521,16 +540,15 @@ impl Render for ScanWindow {
             .on_action(|_: &ApplyBasket, _, _| {})
             // milestone 05
             .on_action(|_: &ReclaimableLens, _, _| {})
-            // milestone 07
-            .on_action(|_: &CommandPalette, _, _| {})
-            .on_action(|_: &FindInScan, _, _| {})
-            .on_action(|_: &GoToPath, _, _| {})
-            .on_action(|_: &QuickLook, _, _| {})
-            .on_action(|_: &RevealInFinder, _, _| {})
-            .on_action(|_: &OpenInTerminal, _, _| {})
-            .on_action(|_: &CopyPath, _, _| {})
-            .on_action(|_: &CopyColumnSummary, _, _| {})
-            .on_action(|_: &Dismiss, _, _| {})
+            .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::find_in_scan))
+            .on_action(cx.listener(Self::go_to_path))
+            .on_action(cx.listener(Self::quick_look))
+            .on_action(cx.listener(Self::reveal_in_finder))
+            .on_action(cx.listener(Self::open_in_terminal))
+            .on_action(cx.listener(Self::copy_path))
+            .on_action(cx.listener(Self::copy_column_summary))
+            .on_action(cx.listener(Self::dismiss))
             .child(header)
             .child(
                 div()
@@ -541,23 +559,33 @@ impl Render for ScanWindow {
                     .border_y_1()
                     .border_color(palette.hairline)
                     .child(
-                        columns::render(self, entity, &palette)
-                            .key_context(COLUMNS)
-                            .track_focus(&self.focus)
-                            .on_action(cx.listener(Self::move_up))
-                            .on_action(cx.listener(Self::move_down))
-                            .on_action(cx.listener(Self::open_folder))
-                            .on_action(cx.listener(Self::back_to_parent))
-                            .on_action(cx.listener(Self::rescan_selected))
-                            // milestone 04
-                            .on_action(|_: &ToggleMark, _, _| {})
-                            .on_action(|_: &FocusBasket, _, _| {})
-                            // milestone 07
-                            .on_action(|_: &FilterColumn, _, _| {}),
+                        // The filter bars sit over the columns, outside their key context.
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .child(
+                                columns::render(self, entity, &palette)
+                                    .key_context(COLUMNS)
+                                    .track_focus(&self.focus)
+                                    .on_action(cx.listener(Self::move_up))
+                                    .on_action(cx.listener(Self::move_down))
+                                    .on_action(cx.listener(Self::open_folder))
+                                    .on_action(cx.listener(Self::back_to_parent))
+                                    .on_action(cx.listener(Self::rescan_selected))
+                                    // milestone 04
+                                    .on_action(|_: &ToggleMark, _, _| {})
+                                    .on_action(|_: &FocusBasket, _, _| {})
+                                    .on_action(cx.listener(Self::filter_column)),
+                            )
+                            .children(filter::render(self, &palette)),
                     )
                     .child(self.basket.render(&palette)),
             )
             .child(path_bar)
             .child(footer::render(selection, &palette))
+            .children(overlay::render(self, window, cx))
     }
 }
