@@ -1,0 +1,398 @@
+//! Design tokens from `docs/design.md`: a palette per appearance named by role, the accent
+//! presets, sizes, the embedded Geist fonts and Hugeicons icons, and gpui-component restyled with
+//! them.
+//!
+//! Views read colors with [`palette`] on every render, so a change of the system appearance, the
+//! appearance preference or the accent shows in every window at once.
+
+use std::borrow::Cow;
+
+use gpui::{App, AssetSource, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
+use gpui_component::{Theme as ComponentTheme, ThemeMode};
+
+const fn hex(rgb: u32) -> Rgba {
+    hexa(rgb, 1.0)
+}
+
+const fn hexa(rgb: u32, a: f32) -> Rgba {
+    Rgba {
+        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+        b: (rgb & 0xff) as f32 / 255.0,
+        a,
+    }
+}
+
+/// Colors by role. Surfaces closer to the viewer are lighter, in both appearances.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    /// The window behind everything: header, path bar, footer.
+    pub frame: Rgba,
+    /// The columns and the basket panel.
+    pub canvas: Rgba,
+    /// Cards and wells on the canvas.
+    pub raised: Rgba,
+    /// Popovers, menus, dialogs.
+    pub float: Rgba,
+    /// Dividers between columns and around panels.
+    pub hairline: Rgba,
+    pub text: Rgba,
+    /// Sizes and the selected row's name.
+    pub strong: Rgba,
+    /// Labels, quiet states, secondary figures.
+    pub muted: Rgba,
+    /// Empty cells and disabled text.
+    pub faint: Rgba,
+    /// The selected row in the focused column.
+    pub selection: Rgba,
+    /// The selected row in the other columns.
+    pub selection_quiet: Rgba,
+    /// Hovered rows.
+    pub hover: Rgba,
+    /// Keyboard hints in the footer.
+    pub kbd: Rgba,
+    pub kbd_text: Rgba,
+    pub danger: Rgba,
+    pub accent: Accent,
+}
+
+/// The accent of one preset in one appearance.
+#[derive(Clone, Copy, Debug)]
+pub struct Accent {
+    /// Size bars.
+    pub bar: Rgba,
+    /// Marks, the Apply button and other filled accent surfaces.
+    pub fill: Rgba,
+    /// Text and icons on `fill`, chosen for contrast.
+    pub on_fill: Rgba,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// What the user picks in the settings. Milestone 06 stores it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Appearance {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AccentPreset {
+    #[default]
+    Orange,
+    Amber,
+    Emerald,
+    Cyan,
+}
+
+impl AccentPreset {
+    pub const ALL: [AccentPreset; 4] = [
+        AccentPreset::Orange,
+        AccentPreset::Amber,
+        AccentPreset::Emerald,
+        AccentPreset::Cyan,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AccentPreset::Orange => "Orange",
+            AccentPreset::Amber => "Amber",
+            AccentPreset::Emerald => "Emerald",
+            AccentPreset::Cyan => "Cyan",
+        }
+    }
+
+    /// Orange takes a white label, so its fill is a darker orange than its bars. The others take
+    /// near-black.
+    pub fn colors(self, mode: Mode) -> Accent {
+        let dark = mode == Mode::Dark;
+        let ink = hex(0x15110a);
+        match self {
+            AccentPreset::Orange => Accent {
+                bar: if dark { hex(0xff7a1a) } else { hex(0xea580c) },
+                fill: hex(0xc2410c),
+                on_fill: hex(0xffffff),
+            },
+            AccentPreset::Amber => Accent {
+                bar: if dark { hex(0xfbbf24) } else { hex(0xd97706) },
+                fill: hex(0xf59e0b),
+                on_fill: ink,
+            },
+            AccentPreset::Emerald => Accent {
+                bar: if dark { hex(0x34d399) } else { hex(0x059669) },
+                fill: hex(0x10b981),
+                on_fill: ink,
+            },
+            AccentPreset::Cyan => Accent {
+                bar: if dark { hex(0x22d3ee) } else { hex(0x0891b2) },
+                fill: hex(0x06b6d4),
+                on_fill: ink,
+            },
+        }
+    }
+}
+
+impl Palette {
+    pub fn new(mode: Mode, accent: AccentPreset) -> Palette {
+        let accent = accent.colors(mode);
+        match mode {
+            Mode::Dark => Palette {
+                frame: hex(0x0c0d0f),
+                canvas: hex(0x131518),
+                raised: hex(0x1a1d21),
+                float: hex(0x23272c),
+                hairline: hex(0x23262b),
+                text: hex(0xdfe3e8),
+                strong: hex(0xf6f7f9),
+                muted: hex(0x8d95a1),
+                faint: hex(0x4d535c),
+                selection: hex(0x2a2e35),
+                selection_quiet: hex(0x1f2227),
+                hover: hex(0x1a1d21),
+                kbd: hex(0x22252b),
+                kbd_text: hex(0xa6aeba),
+                danger: hex(0xff6b63),
+                accent,
+            },
+            Mode::Light => Palette {
+                frame: hex(0xeceef1),
+                canvas: hex(0xf8f9fa),
+                raised: hex(0xffffff),
+                float: hex(0xffffff),
+                hairline: hex(0xdfe2e6),
+                text: hex(0x24282e),
+                strong: hex(0x0b0d10),
+                muted: hex(0x5d6570),
+                faint: hex(0xa8afb8),
+                selection: hex(0xdfe3e8),
+                selection_quiet: hex(0xebedf0),
+                hover: hex(0xf0f2f4),
+                kbd: hex(0xdfe2e6),
+                kbd_text: hex(0x4a515b),
+                danger: hex(0xc8281e),
+                accent,
+            },
+        }
+    }
+}
+
+pub const SANS: &str = "Geist";
+/// Body text, values and table text.
+pub const TEXT_BASE: Pixels = px(15.);
+/// Secondary lines: progress, figures under a value, footer labels.
+pub const TEXT_SM: Pixels = px(13.);
+pub const RADIUS: Pixels = px(6.);
+pub const ICON_SM: Pixels = px(14.);
+
+/// Height of one row in a column.
+pub const ROW_HEIGHT: Pixels = px(36.);
+/// Two columns and the basket fill the 720 px minimum width exactly.
+pub const COLUMN_WIDTH: Pixels = px(244.);
+pub const BASKET_WIDTH: Pixels = px(232.);
+pub const HEADER_HEIGHT: Pixels = px(52.);
+pub const PATH_BAR_HEIGHT: Pixels = px(32.);
+pub const FOOTER_HEIGHT: Pixels = px(32.);
+/// Room for the window buttons in the transparent title bar.
+pub const TRAFFIC_LIGHTS: Pixels = px(84.);
+
+/// The theme of the app: what the user picked and what the system shows.
+pub struct Theme {
+    pub appearance: Appearance,
+    pub accent: AccentPreset,
+    system: Mode,
+    palette: Palette,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    pub fn mode(&self) -> Mode {
+        match self.appearance {
+            Appearance::System => self.system,
+            Appearance::Dark => Mode::Dark,
+            Appearance::Light => Mode::Light,
+        }
+    }
+}
+
+/// The current palette.
+pub fn palette(cx: &App) -> Palette {
+    cx.global::<Theme>().palette
+}
+
+/// Follows the system appearance. Windows call it when theirs changes.
+pub fn system_changed(appearance: WindowAppearance, cx: &mut App) {
+    let mode = match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
+    };
+    if cx.global::<Theme>().system != mode {
+        cx.global_mut::<Theme>().system = mode;
+        apply(cx);
+    }
+}
+
+/// Sets the appearance preference, for milestone 06's settings and the control channel.
+pub fn set_appearance(appearance: Appearance, cx: &mut App) {
+    cx.global_mut::<Theme>().appearance = appearance;
+    apply(cx);
+}
+
+/// Sets the accent preset, for milestone 06's settings.
+pub fn set_accent(accent: AccentPreset, cx: &mut App) {
+    cx.global_mut::<Theme>().accent = accent;
+    apply(cx);
+}
+
+/// Loads the fonts and sets the theme for the system appearance at launch.
+pub fn init(appearance: WindowAppearance, cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+    ];
+    cx.text_system()
+        .add_fonts(fonts)
+        .expect("the embedded fonts load");
+    gpui_component::init(cx);
+    cx.set_global(Theme {
+        appearance: Appearance::System,
+        accent: AccentPreset::default(),
+        system: Mode::Dark,
+        palette: Palette::new(Mode::Dark, AccentPreset::default()),
+    });
+    system_changed(appearance, cx);
+    apply(cx);
+}
+
+/// Rebuilds the palette, restyles gpui-component with it and redraws every window.
+fn apply(cx: &mut App) {
+    let theme = cx.global::<Theme>();
+    let mode = theme.mode();
+    let palette = Palette::new(mode, theme.accent);
+    cx.global_mut::<Theme>().palette = palette;
+
+    let component_mode = match mode {
+        Mode::Dark => ThemeMode::Dark,
+        Mode::Light => ThemeMode::Light,
+    };
+    ComponentTheme::change(component_mode, None, cx);
+    ComponentTheme::update(cx, |theme| {
+        theme.font_family = SANS.into();
+        theme.font_size = TEXT_BASE;
+        theme.radius = RADIUS;
+        theme.shadow = false;
+        let colors = &mut theme.colors;
+        let hsla = |rgba: Rgba| -> Hsla { rgba.into() };
+        colors.background = hsla(palette.canvas);
+        colors.foreground = hsla(palette.text);
+        colors.border = hsla(palette.hairline);
+        colors.muted = hsla(palette.raised);
+        colors.muted_foreground = hsla(palette.muted);
+        colors.popover = hsla(palette.float);
+        colors.popover_foreground = hsla(palette.text);
+        colors.primary = hsla(palette.accent.fill);
+        colors.primary_foreground = hsla(palette.accent.on_fill);
+        colors.button_primary = hsla(palette.accent.fill);
+        colors.button_primary_foreground = hsla(palette.accent.on_fill);
+        colors.secondary = hsla(palette.raised);
+        colors.secondary_foreground = hsla(palette.text);
+        colors.button = hsla(palette.raised);
+        colors.button_foreground = hsla(palette.text);
+        colors.danger = hsla(palette.danger);
+        colors.accent = hsla(palette.selection);
+        colors.accent_foreground = hsla(palette.strong);
+        colors.ring = hsla(palette.accent.fill);
+        colors.selection = hsla(hexa(0x8d95a1, 0.3));
+    });
+    cx.refresh_windows();
+}
+
+/// Embedded icons, `icons/<name>.svg` from the Hugeicons free set, stroke rounded at 1.5 px (MIT,
+/// see `assets/icons/LICENSE-HUGEICONS.md`).
+pub struct Assets;
+
+macro_rules! embedded {
+    ($($name:literal),+ $(,)?) => {
+        fn embedded(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $(concat!("icons/", $name, ".svg") => {
+                    Some(include_bytes!(concat!("../assets/icons/", $name, ".svg")))
+                })+
+                _ => None,
+            }
+        }
+    };
+}
+
+embedded!(
+    "basket",
+    "chevron-right",
+    "info",
+    "link",
+    "lock",
+    "refresh",
+    "volume"
+);
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(embedded(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+/// An icon's asset path.
+pub fn icon_path(name: &str) -> SharedString {
+    format!("icons/{name}.svg").into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Rgba) -> f32 {
+        let channel = |c: f32| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_meets_aa_in_both_modes_and_every_accent() {
+        for mode in [Mode::Dark, Mode::Light] {
+            for accent in AccentPreset::ALL {
+                let p = Palette::new(mode, accent);
+                for surface in [p.frame, p.canvas, p.raised, p.selection] {
+                    for (name, ink) in [("text", p.text), ("strong", p.strong), ("muted", p.muted)]
+                    {
+                        let ratio = contrast(ink, surface);
+                        assert!(ratio >= 4.5, "{name} on {surface:?} in {mode:?}: {ratio}");
+                    }
+                }
+                let ratio = contrast(p.accent.on_fill, p.accent.fill);
+                assert!(ratio >= 4.5, "{accent:?} label in {mode:?}: {ratio}");
+                assert!(contrast(p.kbd_text, p.kbd) >= 4.5, "keys in {mode:?}");
+            }
+        }
+    }
+}
