@@ -18,7 +18,10 @@ Read [docs/README.md](docs/README.md) and follow its reading order. The technica
 
 ## Checks
 
-Once milestone 01 scaffolds the workspace, run the checks for the paths you changed. Milestone 01 writes the commands here.
+Run the checks for the paths you changed. The toolchain is pinned in `rust-toolchain.toml`. In a worktree, set `CARGO_TARGET_DIR=$HOME/.cache/compactor-target` so worktrees share one build.
+
+- Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+- Fixtures: `scripts/fixtures.sh [correctness|capacity|all]` writes the test trees to `$COMPACTOR_FIXTURES`, default `$HOME/.cache/compactor-fixtures`. Tests that need them are `#[ignore]`d: run them with `COMPACTOR_FIXTURES=$HOME/.cache/compactor-fixtures cargo test -p compactor-scan -- --ignored`. After editing the generator, run `shellcheck scripts/fixtures.sh`
 
 Documentation names a command only after the code adds it.
 
