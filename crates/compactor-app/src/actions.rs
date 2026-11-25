@@ -39,6 +39,7 @@ actions!(
         Dismiss,
         CloseWindow,
         Quit,
+        OpenSettings,
     ]
 );
 
@@ -284,7 +285,6 @@ pub const KEY_MAP: &[Binding] = &[
         label: "Close",
         hint: None,
     },
-    // milestone 06
     Binding {
         action: new::<ShowPicker>,
         keys: &["cmd-n"],
@@ -311,6 +311,13 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["cmd-q"],
         context: None,
         label: "Quit Compactor",
+        hint: None,
+    },
+    Binding {
+        action: new::<OpenSettings>,
+        keys: &["cmd-,"],
+        context: None,
+        label: "Settings",
         hint: None,
     },
 ];

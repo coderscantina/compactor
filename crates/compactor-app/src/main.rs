@@ -1,6 +1,5 @@
 //! `compactor [folder...]` opens a scan window per folder. Without a folder, as when started
-//! from Finder, it asks for one with the system folder chooser until milestone 06 adds the
-//! picker. The app quits on Cmd+Q and when its last window closes.
+//! from Finder, it opens the picker. The app quits on Cmd+Q and when its last window closes.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
