@@ -34,6 +34,8 @@ Filled in once the app runs: build command, data source (a read-only scan of a r
 One line for each trap that cost an agent time and that no config reveals.
 
 - gpui comes from the crates.io `gpui-pre` snapshot, as in Shot Studio. Adding gpui from Zed git next to a component library builds a second, incompatible gpui.
+- APFS only leaves a hole in a sparse file when the file is larger than 16 MiB. Smaller "sparse" test files are fully allocated.
+- `/` and `/System/Volumes/Data` share one device id and `/Users` is the same inode in both. See the boundaries in the scan model.
 
 ## Writing
 

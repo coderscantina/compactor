@@ -19,7 +19,7 @@ This contract owns what the root helper may do. It is the only part of Compactor
 
 ### Read directory
 
-Input: one absolute directory path. Output: the same per-entry attributes the scanner reads itself (name, kind, both sizes, link count, file id), for that one directory, not recursive. The scanner calls it for each blocked directory and walks on from there.
+Input: one absolute directory path. Output: the same per-entry attributes the scanner reads itself (name, kind, both sizes, link count, file id, device), for that one directory, not recursive. The scanner calls it for each blocked directory and walks on from there.
 
 It reads metadata only. It never returns file contents.
 
