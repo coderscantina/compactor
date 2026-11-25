@@ -300,19 +300,27 @@ fn temp_folders() -> Vec<PathBuf> {
     second.chain(first.iter().cloned()).collect()
 }
 
+unsafe extern "C" {
+    /// The thread-safe `getmntinfo`: the list is allocated for the caller, who frees it.
+    #[cfg_attr(target_arch = "x86_64", link_name = "getmntinfo_r_np$INODE64")]
+    fn getmntinfo_r_np(list: *mut *mut libc::statfs, flags: libc::c_int) -> libc::c_int;
+}
+
 /// The mount point of every mounted volume.
 fn mount_points() -> Vec<PathBuf> {
     let mut list: *mut libc::statfs = std::ptr::null_mut();
-    // SAFETY: getmntinfo points `list` at its own buffer, valid until the next call on this
-    // thread; the names are copied right away.
+    // SAFETY: getmntinfo_r_np points `list` at a new buffer of `count` entries that this
+    // function owns; the names are copied before it is freed.
     unsafe {
-        let count = libc::getmntinfo(&mut list, libc::MNT_NOWAIT);
-        (0..usize::try_from(count).unwrap_or(0))
+        let count = getmntinfo_r_np(&mut list, libc::MNT_NOWAIT);
+        let points = (0..usize::try_from(count).unwrap_or(0))
             .map(|index| {
                 let name = CStr::from_ptr((*list.add(index)).f_mntonname.as_ptr());
                 PathBuf::from(OsStr::from_bytes(name.to_bytes()))
             })
-            .collect()
+            .collect();
+        libc::free(list.cast());
+        points
     }
 }
 
@@ -572,6 +580,21 @@ mod tests {
         let parts = components(&path).unwrap();
         let error = open_dirs(&parts).err().unwrap();
         assert_eq!(error.errno, libc::ELOOP);
+    }
+
+    #[test]
+    fn mount_points_are_listed_from_concurrent_threads() {
+        let lists: Vec<Vec<PathBuf>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(mount_points)).collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        for list in &lists {
+            assert!(list.contains(&PathBuf::from("/")));
+            assert!(list.contains(&PathBuf::from("/System/Volumes/Data")));
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@ A tree refuses itself and everything in it. An "itself" entry refuses only that 
 | Kind | Paths |
 | --- | --- |
 | Tree | `/System` (and with it every `/System/Volumes/Data/...` spelling), `/usr` except inside `/usr/local`, `/bin`, `/sbin`, `/private/etc`, `/etc`, `/cores`, `/dev`; in `/private/var` (and `/var`): `db`, `audit`, `at`, `vm`, `root`; in `/Library`: `Apple`, `LaunchDaemons`, `LaunchAgents`, `PrivilegedHelperTools`, `Preferences`, `Keychains`, `Security`, `Extensions`, `SystemExtensions`, `StartupItems`, `Managed Preferences`; the calling app's bundle, the helper's own bundle |
-| Itself | `/`, `/Applications`, `/Users`, `/Users/Shared`, `/Library`, `/Library/Caches`, `/Library/Application Support`, `/private`, `/Volumes`, `/usr/local`, `/private/var`, `/var`, `/private/var/folders`, `/var/folders` and every directory in its first two levels (the per-user temporary folders), `/private/tmp`, `/tmp`, `/opt`, every home directory the directory services list, every directory right inside `/Users`, every mount point the system lists |
+| Itself | `/`, `/Applications`, `/Users`, `/Users/Shared`, `/Library`, `/Library/Caches`, `/Library/Application Support`, `/private`, `/Volumes`, `/usr/local`, `/private/var`, `/var`, `/private/var/folders`, `/var/folders` and every directory in its first two levels (the per-user temporary folders), `/private/tmp`, `/tmp`, `/opt`, every home directory the directory services list, every directory right inside `/Users`, every mount point `getmntinfo_r_np` lists |
 
 The list is built for each delete request, so a volume mounted, a user added or a temporary folder made since the helper started counts. The calling app's bundle comes from its code signature, not from the request.
 
