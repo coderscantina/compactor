@@ -28,7 +28,6 @@ None. Settled by Mike on 2026-11-25: targets and the 20 MB per slice binary budg
 
 Found by agents and waiting for a task. Remove a line when it's fixed.
 
-- Go to path takes `/var`, `/tmp` and `/etc` paths as outside a scan of `/private/...`: the scan root is canonical and the typed path isn't. Tab completion has the same gap.
 - Revealing a folder in Finder lets Finder write `.DS_Store` into it. Two such files in the shared `capacity` fixture broke `fixture_totals_match_the_manifest` until removed. Checks that reveal should use a temp copy, or the manifest test should skip `.DS_Store`.
 - While a basket dialog is open, the bottom strip still shows the window's keys, which the dialog doesn't pass on.
 - `?` was checked with a Shift+/ key event posted to the HID stream (US layout, keycode 44), which opened the keys card in the signed bundle, not with a hand on a keyboard. gpui reports Shift+/ as the key `?` without Shift, which is what the binding matches. Layouts where `?` sits elsewhere are untested.
