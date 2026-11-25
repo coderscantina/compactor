@@ -27,9 +27,10 @@ Documentation names a command only after the code adds it.
 
 ## Demo
 
-- Build and run: `cargo run -p compactor-app -- <folder>`, or `cargo build --release -p compactor-app` and `$CARGO_TARGET_DIR/release/compactor <folder>`. Without a folder the app opens the system folder chooser.
+- Build and run: `cargo run -p compactor-app -- <folder>`, or `cargo build --release -p compactor-app` and `$CARGO_TARGET_DIR/release/compactor <folder>`. Without a folder the app opens the picker.
 - Data: a read-only scan of a real folder such as `$HOME/Development`, or the generated trees in `$HOME/.cache/compactor-fixtures` (`scripts/fixtures.sh all`). The million-entry tree is `capacity`. Anything that deletes runs on generated trees only.
-- Driving it from a terminal: `COMPACTOR_CONTROL=1` prints a socket path on stderr. Send one line per request (`windows`, `keys <id> j l cmd-i`, `size <id> 720 420`, `appearance dark`, `state <id>`, `screenshot <id> <file.png>`), for example with a few lines of Python over `AF_UNIX`. The requests are documented in `crates/compactor-app/src/control.rs`.
+- Preferences: every manual run, demo and screenshot sets `COMPACTOR_PREFS_DIR` to a temporary folder, so it never reads or writes the real file in `~/Library/Application Support/com.coderscantina.compactor/`.
+- Driving it from a terminal: `COMPACTOR_CONTROL=1` prints a socket path on stderr. Send one line per request (`windows`, `picker`, `settings`, `scan <path>`, `keys <id> j l cmd-i`, `size <id> 720 420`, `appearance dark`, `accent cyan`, `state <id>`, `screenshot <id> <file.png>`), for example with a few lines of Python over `AF_UNIX`. The requests are documented in `crates/compactor-app/src/control.rs`.
 
 ## Gotchas
 

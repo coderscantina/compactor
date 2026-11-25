@@ -177,11 +177,20 @@ impl Picker {
         }
     }
 
-    /// The rows in order: volumes, home, then recent folders.
+    /// The rows in order: volumes, home, then the recent folders that aren't listed above, so
+    /// every row has its own path.
     fn targets(&self, cx: &App) -> Vec<Target> {
         let mut targets: Vec<Target> = self.volumes.iter().cloned().map(Target::Volume).collect();
         targets.push(Target::Home(prefs::home()));
-        targets.extend(prefs::get(cx).recents.iter().cloned().map(Target::Recent));
+        let listed = targets.len();
+        for recent in &prefs::get(cx).recents {
+            if targets[..listed]
+                .iter()
+                .all(|target| target.path() != recent.path)
+            {
+                targets.push(Target::Recent(recent.clone()));
+            }
+        }
         targets
     }
 
