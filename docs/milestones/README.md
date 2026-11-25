@@ -11,7 +11,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | 03 | [Scan window](03-scan-window.md) | 01, 02 | App | Complete, waiting for Mike to rate the window, the design round was skipped ([evidence](../evidence/m03-scan-window.md)) |
 | 04 | [Basket](04-basket.md) | 03 | App, Platform | Planned |
 | 05 | [Reclaimable rules](05-reclaimable-rules.md) | 02, 03 | Core, App | Planned |
-| 06 | [Picker, preferences and appearance](06-picker-preferences-and-appearance.md) | 03 | App, Platform | Planned |
+| 06 | [Picker, preferences and appearance](06-picker-preferences-and-appearance.md) | 03 | App, Platform | In progress: criteria met on the task branch, a real drag and drop and the binary size cost of the text field wait ([evidence](../evidence/m06-picker-preferences-and-appearance.md)) |
 | 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Planned |
 | 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | Planned |
 | 09 | [Release gate](09-release-gate.md) | 01 to 08 | Core | Planned |

@@ -127,7 +127,7 @@ impl ScanWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let navigator = Navigator::new(&scan.read(), SizeMode::Disk);
+        let navigator = Navigator::new(&scan.read(), crate::prefs::size_mode(cx));
         let root = scan.read().root();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -532,6 +532,7 @@ impl Render for ScanWindow {
             .on_action(|_: &CopyColumnSummary, _, _| {})
             .on_action(|_: &Dismiss, _, _| {})
             .child(header)
+            .children(crate::access_hint::render(self, &palette, cx))
             .child(
                 div()
                     .flex_1()

@@ -59,7 +59,7 @@ pub struct Palette {
 /// The accent of one preset in one appearance.
 #[derive(Clone, Copy, Debug)]
 pub struct Accent {
-    /// Size bars.
+    /// Size bars and the picker's volume bars. At least 3:1 on the canvas and the selection.
     pub bar: Rgba,
     /// Marks, the Apply button and other filled accent surfaces.
     pub fill: Rgba,
@@ -74,7 +74,7 @@ pub enum Mode {
     Light,
 }
 
-/// What the user picks in the settings. Milestone 06 stores it.
+/// What the user picks in the settings, stored in the preferences.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Appearance {
     #[default]
@@ -116,22 +116,22 @@ impl AccentPreset {
         let ink = hex(0x15110a);
         match self {
             AccentPreset::Orange => Accent {
-                bar: if dark { hex(0xff7a1a) } else { hex(0xea580c) },
+                bar: if dark { hex(0xff7a1a) } else { hex(0xdc4d06) },
                 fill: hex(0xc2410c),
                 on_fill: hex(0xffffff),
             },
             AccentPreset::Amber => Accent {
-                bar: if dark { hex(0xfbbf24) } else { hex(0xd97706) },
+                bar: if dark { hex(0xfbbf24) } else { hex(0xc2620a) },
                 fill: hex(0xf59e0b),
                 on_fill: ink,
             },
             AccentPreset::Emerald => Accent {
-                bar: if dark { hex(0x34d399) } else { hex(0x059669) },
+                bar: if dark { hex(0x34d399) } else { hex(0x058a5f) },
                 fill: hex(0x10b981),
                 on_fill: ink,
             },
             AccentPreset::Cyan => Accent {
-                bar: if dark { hex(0x22d3ee) } else { hex(0x0891b2) },
+                bar: if dark { hex(0x22d3ee) } else { hex(0x0a7fa0) },
                 fill: hex(0x06b6d4),
                 on_fill: ink,
             },
@@ -176,7 +176,7 @@ impl Palette {
                 hover: hex(0xf0f2f4),
                 kbd: hex(0xdfe2e6),
                 kbd_text: hex(0x4a515b),
-                danger: hex(0xc8281e),
+                danger: hex(0xb42318),
                 accent,
             },
         }
@@ -335,6 +335,8 @@ macro_rules! embedded {
 embedded!(
     "basket",
     "chevron-right",
+    "folder",
+    "home",
     "info",
     "link",
     "lock",
@@ -382,12 +384,29 @@ mod tests {
         for mode in [Mode::Dark, Mode::Light] {
             for accent in AccentPreset::ALL {
                 let p = Palette::new(mode, accent);
-                for surface in [p.frame, p.canvas, p.raised, p.selection] {
-                    for (name, ink) in [("text", p.text), ("strong", p.strong), ("muted", p.muted)]
-                    {
+                let surfaces = [
+                    p.frame,
+                    p.canvas,
+                    p.raised,
+                    p.selection,
+                    p.selection_quiet,
+                    p.hover,
+                ];
+                for surface in surfaces {
+                    for (name, ink) in [
+                        ("text", p.text),
+                        ("strong", p.strong),
+                        ("muted", p.muted),
+                        ("danger", p.danger),
+                    ] {
                         let ratio = contrast(ink, surface);
                         assert!(ratio >= 4.5, "{name} on {surface:?} in {mode:?}: {ratio}");
                     }
+                }
+                // Bars are graphics: 3:1 against the rows they sit in.
+                for surface in [p.canvas, p.selection] {
+                    let ratio = contrast(p.accent.bar, surface);
+                    assert!(ratio >= 3.0, "{accent:?} bar in {mode:?}: {ratio}");
                 }
                 let ratio = contrast(p.accent.on_fill, p.accent.fill);
                 assert!(ratio >= 4.5, "{accent:?} label in {mode:?}: {ratio}");

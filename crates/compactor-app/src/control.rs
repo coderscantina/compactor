@@ -8,10 +8,15 @@
 //!   `cmd-i` or `cmd-shift-r`.
 //! - `size <id> <width> <height>`: resizes the window's content.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
-//! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection.
+//! - `accent orange|amber|emerald|cyan`: sets the accent for this run, without saving it.
+//! - `picker`, `settings`: shows that window and answers with its id.
+//! - `scan <path>`: scans a folder as the picker does, or brings its window forward.
+//! - `state <id>`: the scan window's columns, focus, size mode, running jobs and selection, or
+//!   the picker's or the settings window's state.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
 //!
-//! Nothing here deletes or changes files; the scan window has no delete path.
+//! Nothing here deletes files. `scan` records a recent folder and keys pressed in the settings
+//! change the preferences, so runs set `COMPACTOR_PREFS_DIR` to a temporary folder.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +33,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::picker::Picker;
 use crate::scan_window::ScanWindow;
+use crate::settings::Settings;
 use crate::theme::{self, Appearance};
 
 /// How often the main thread picks up requests.
@@ -136,6 +143,25 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
             theme::set_appearance(appearance, cx);
             String::new()
         }),
+        ["accent", name] => theme::AccentPreset::ALL
+            .into_iter()
+            .find(|accent| accent.label().eq_ignore_ascii_case(name))
+            .map(|accent| {
+                theme::set_accent(accent, cx);
+                String::new()
+            })
+            .ok_or_else(|| format!("no accent {name}")),
+        ["picker"] => {
+            crate::picker::show(cx);
+            window_id::<Picker>(cx)
+        }
+        ["settings"] => {
+            crate::settings::show(cx);
+            window_id::<Settings>(cx)
+        }
+        ["scan", path @ ..] => crate::scan(Path::new(&path.join(" ")), cx)
+            .map(|()| String::new())
+            .map_err(|error| error.to_string()),
         ["state", id] => in_window(id, cx, state).and_then(|state| state),
         ["screenshot", id, path] => {
             let path = PathBuf::from(path);
@@ -236,13 +262,24 @@ fn state(window: &mut Window, cx: &mut App) -> Reply {
         .root::<Root>()
         .flatten()
         .ok_or("the window has no root view")?;
-    let view = root
-        .read(cx)
-        .view()
-        .clone()
-        .downcast::<ScanWindow>()
-        .map_err(|_| "not a scan window".to_string())?;
-    Ok(view.read(cx).describe())
+    let view = root.read(cx).view().clone();
+    if let Ok(scan) = view.clone().downcast::<ScanWindow>() {
+        return Ok(scan.read(cx).describe());
+    }
+    if let Ok(picker) = view.clone().downcast::<Picker>() {
+        return Ok(picker.read(cx).describe(window, cx));
+    }
+    if let Ok(settings) = view.downcast::<Settings>() {
+        return Ok(settings.read(cx).describe(window, cx));
+    }
+    Err("no state for this window".into())
+}
+
+/// The id of the window that shows a `V`, which may open on the next frame.
+fn window_id<V: 'static>(cx: &App) -> Reply {
+    crate::find_window::<V>(cx)
+        .map(|handle| handle.window_id().as_u64().to_string())
+        .ok_or_else(|| "the window didn't open".into())
 }
 
 /// Runs `f` in the window with this id, or says that there is none.

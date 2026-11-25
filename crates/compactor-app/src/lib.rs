@@ -1,31 +1,49 @@
-//! The Compactor app: scan windows on gpui. `main.rs` parses the command line and calls [`run`].
+//! The Compactor app: the picker, scan windows and settings on gpui. `main.rs` parses the
+//! command line and calls [`run`].
 //!
 //! With `COMPACTOR_CONTROL=1` the app also takes requests on a socket, see [`control`].
 
+pub mod access_hint;
 pub mod actions;
 pub mod control;
 pub mod format;
+pub mod picker;
+pub mod platform;
+pub mod prefs;
 pub mod scan_window;
+pub mod settings;
 pub mod theme;
 pub mod ui;
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use gpui::{App, Menu, MenuItem, PathPromptOptions};
+use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions};
+use gpui_component::Root;
 
-use actions::{ChooseFolder, CloseWindow, Quit, RescanAll, ShowPicker, ToggleSizeMode};
+use actions::{
+    ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowPicker, ToggleSizeMode,
+};
+use scan_window::ScanWindow;
 
-/// Runs the app with a scan window per folder, or the folder chooser when there is none.
+/// Runs the app with a scan window per folder, or the picker when there is none.
 pub fn run(folders: Vec<PathBuf>) {
     gpui_platform::application()
         .with_assets(theme::Assets)
         .run(move |cx| {
             theme::init(cx.window_appearance(), cx);
+            prefs::init(cx);
+            let (appearance, accent) = (prefs::get(cx).appearance, prefs::get(cx).accent);
+            theme::set_appearance(appearance, cx);
+            theme::set_accent(accent, cx);
             actions::bind(cx);
+            picker::bind(cx);
+            settings::bind(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &ChooseFolder, cx| choose_folder(cx));
-            // milestone 06: brings the picker back.
-            cx.on_action(|_: &ShowPicker, _| {});
+            cx.on_action(|_: &ShowPicker, cx| picker::show(cx));
+            cx.on_action(|_: &OpenSettings, cx| settings::show(cx));
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -37,10 +55,15 @@ pub fn run(folders: Vec<PathBuf>) {
                 control::listen(cx);
             }
             if folders.is_empty() {
-                choose_folder(cx);
+                picker::show(cx);
             }
             for folder in &folders {
-                open(folder.clone(), cx);
+                if let Err(error) = scan(folder, cx) {
+                    eprintln!("compactor: {}: {error}", folder.display());
+                }
+            }
+            if cx.windows().is_empty() {
+                cx.quit();
             }
             if !control::enabled() {
                 cx.activate(true);
@@ -50,8 +73,13 @@ pub fn run(folders: Vec<PathBuf>) {
 
 fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Compactor").items([MenuItem::action("Quit Compactor", Quit)]),
+        Menu::new("Compactor").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Compactor", Quit),
+        ]),
         Menu::new("File").items([
+            MenuItem::action("Show Picker", ShowPicker),
             MenuItem::action("Choose Folder…", ChooseFolder),
             MenuItem::action("Rescan All", RescanAll),
             MenuItem::separator(),
@@ -64,16 +92,48 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
-fn open(folder: PathBuf, cx: &mut App) {
-    if let Err(error) = scan_window::open(&folder, cx) {
-        eprintln!("compactor: {}: {error}", folder.display());
-        if cx.windows().is_empty() {
-            cx.quit();
+/// Scans the folder at `path` in a new window and records it as a recent folder. When a window
+/// already scans that folder, it comes forward instead.
+pub fn scan(path: &Path, cx: &mut App) -> io::Result<()> {
+    let path = std::fs::canonicalize(path)?;
+    if !path.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    let existing = cx.windows().into_iter().find(|handle| {
+        view_of::<ScanWindow>(*handle, cx).is_some_and(|view| {
+            let tree = view.read(cx).scan().read();
+            tree.path(tree.root()).as_deref() == Some(path.as_path())
+        })
+    });
+    match existing {
+        Some(handle) => bring_forward(handle, cx),
+        None => {
+            scan_window::open(&path, cx)?;
+            prefs::update(cx, |prefs| prefs.add_recent(path, SystemTime::now()));
         }
     }
+    Ok(())
 }
 
-/// Asks for a folder with the system chooser and scans it. Cancelling with no window open quits.
+/// The view of type `V` at the root of a window, if the window shows one.
+pub fn view_of<V: 'static>(handle: AnyWindowHandle, cx: &App) -> Option<Entity<V>> {
+    let root = handle.downcast::<Root>()?.read(cx).ok()?;
+    root.view().clone().downcast::<V>().ok()
+}
+
+/// The first window whose root view is a `V`.
+pub fn find_window<V: 'static>(cx: &App) -> Option<AnyWindowHandle> {
+    cx.windows()
+        .into_iter()
+        .find(|handle| view_of::<V>(*handle, cx).is_some())
+}
+
+/// Brings a window to the front and makes it key.
+pub fn bring_forward(handle: AnyWindowHandle, cx: &mut App) {
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+}
+
+/// Asks for a folder with the system chooser and scans it.
 fn choose_folder(cx: &mut App) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
         files: false,
@@ -88,10 +148,12 @@ fn choose_folder(cx: &mut App) {
             .and_then(Result::ok)
             .flatten()
             .and_then(|paths| paths.into_iter().next());
-        cx.update(|cx| match folder {
-            Some(folder) => open(folder, cx),
-            None if cx.windows().is_empty() => cx.quit(),
-            None => {}
+        cx.update(|cx| {
+            if let Some(folder) = folder
+                && let Err(error) = scan(&folder, cx)
+            {
+                eprintln!("compactor: {}: {error}", folder.display());
+            }
         });
     })
     .detach();
