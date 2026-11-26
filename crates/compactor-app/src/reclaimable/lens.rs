@@ -30,8 +30,8 @@ const RESORT_INTERVAL: Duration = Duration::from_millis(500);
 const LABEL_WIDTH: gpui::Pixels = px(148.);
 /// The width of the age before the size.
 const AGE_WIDTH: gpui::Pixels = px(92.);
-/// How many files the files lens keeps.
-const FILES: usize = 1_000;
+/// How many files the files lens keeps: the list the scan keeps while entries arrive.
+const FILES: usize = compactor_scan::TOP_FILES;
 const DAY: Duration = Duration::from_secs(86_400);
 
 /// Which list a lens shows.
@@ -113,8 +113,9 @@ impl Lens {
 
     /// Reads the rows from the tree. While a scan runs they are read again at most twice a
     /// second, and entries removed meanwhile drop out. The matches are few and read on every
-    /// frame once the scan is done; the files take a pass over the whole tree, so they are read
-    /// again only when the scan, the mode or the filter changed.
+    /// frame once the scan is done. The files come from the list the scan keeps, or after a
+    /// delete from a pass over the tree, so they are read again only when the scan, the mode or
+    /// the filter changed.
     fn refresh(&mut self, tree: &Tree, mode: SizeMode, scanning: bool) {
         let due = self.sorted.is_none_or(|(at, sorted_mode)| {
             let idle = match self.kind {

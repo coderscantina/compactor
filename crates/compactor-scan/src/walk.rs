@@ -308,7 +308,7 @@ impl Walk<'_> {
             self.match_rules(rules, work, listing, chunked);
         }
         walk.clear();
-        if !write(self.tree).insert_listing(work.dir, listing, walk) {
+        if !write(self.tree).insert_listing(work.dir, listing, in_match, walk) {
             return false;
         }
         self.changed();

@@ -1,7 +1,9 @@
 //! The entry tree: a compact arena of entries with sizes kept consistent on every change.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::ffi::OsStr;
+use std::hash::BuildHasherDefault;
 use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -88,29 +90,127 @@ impl Sizes {
 }
 
 const NONE: u32 = u32::MAX;
+/// How many files the kept list of largest files holds, in each size mode.
+pub const TOP_FILES: usize = 1_000;
 
-/// 48 bytes. The name lives in the tree's shared name buffer.
+/// 40 bytes. The name lives in the tree's shared name buffer, see [`Names`].
 struct Node {
     /// Modification time in seconds since 1970, for a directory the newest of its own and of
     /// everything below it. 0 when unknown.
     modified: u32,
+    /// Where the name starts in the name buffer, at its length prefix.
     name_start: u32,
-    name_len: u16,
-    kind: Kind,
-    state: State,
+    /// Kind, state and the removed and big-sizes flags, see the `FLAG_` constants.
+    flags: u8,
     rule: Option<RuleId>,
-    removed: bool,
     parent: u32,
     first_child_or_next_link: u32,
     next_sibling: u32,
     /// Descendant count for directories, group index (or NONE) for other entries.
     items_or_group: u32,
-    sizes: Sizes,
+    /// The low 32 bits of both sizes. The high 16 bits follow; sizes past 48 bits live in
+    /// [`Tree::big`].
+    disk_low: u32,
+    logical_low: u32,
+    disk_high: u16,
+    logical_high: u16,
 }
 
+/// Bits 0 and 1 of [`Node::flags`] hold the kind, bits 2 to 4 the state.
+const FLAG_STATE_SHIFT: u8 = 2;
+const FLAG_REMOVED: u8 = 1 << 5;
+/// The sizes are in [`Tree::big`], not in the node.
+const FLAG_BIG: u8 = 1 << 6;
+/// The most a packed size holds: 48 bits, 256 TiB.
+const PACKED_MAX: u64 = (1 << 48) - 1;
+
 impl Node {
+    fn new(kind: Kind, state: State, parent: u32, name_start: u32) -> Node {
+        let mut node = Node {
+            modified: 0,
+            name_start,
+            flags: 0,
+            rule: None,
+            parent,
+            first_child_or_next_link: NONE,
+            next_sibling: NONE,
+            items_or_group: if kind == Kind::Directory { 0 } else { NONE },
+            disk_low: 0,
+            logical_low: 0,
+            disk_high: 0,
+            logical_high: 0,
+        };
+        node.set_kind(kind);
+        node.set_state(state);
+        node
+    }
+
+    fn kind(&self) -> Kind {
+        match self.flags & 0b11 {
+            0 => Kind::File,
+            1 => Kind::Directory,
+            2 => Kind::Symlink,
+            _ => Kind::Other,
+        }
+    }
+
+    fn set_kind(&mut self, kind: Kind) {
+        let bits = match kind {
+            Kind::File => 0,
+            Kind::Directory => 1,
+            Kind::Symlink => 2,
+            Kind::Other => 3,
+        };
+        self.flags = self.flags & !0b11 | bits;
+    }
+
+    fn state(&self) -> State {
+        match (self.flags >> FLAG_STATE_SHIFT) & 0b111 {
+            0 => State::Ok,
+            1 => State::Blocked,
+            2 => State::OtherVolume,
+            3 => State::Linked,
+            _ => State::Cloned,
+        }
+    }
+
+    fn set_state(&mut self, state: State) {
+        let bits = match state {
+            State::Ok => 0,
+            State::Blocked => 1,
+            State::OtherVolume => 2,
+            State::Linked => 3,
+            State::Cloned => 4,
+        };
+        self.flags = self.flags & !(0b111 << FLAG_STATE_SHIFT) | bits << FLAG_STATE_SHIFT;
+    }
+
+    fn removed(&self) -> bool {
+        self.flags & FLAG_REMOVED != 0
+    }
+
+    fn set_removed(&mut self) {
+        self.flags |= FLAG_REMOVED;
+    }
+
+    /// The packed sizes. Only valid without [`FLAG_BIG`].
+    fn packed(&self) -> Sizes {
+        Sizes {
+            disk: u64::from(self.disk_high) << 32 | u64::from(self.disk_low),
+            logical: u64::from(self.logical_high) << 32 | u64::from(self.logical_low),
+        }
+    }
+
+    /// Packs `sizes`, which must fit in 48 bits each.
+    fn pack(&mut self, sizes: Sizes) {
+        self.disk_low = sizes.disk as u32;
+        self.disk_high = (sizes.disk >> 32) as u16;
+        self.logical_low = sizes.logical as u32;
+        self.logical_high = (sizes.logical >> 32) as u16;
+    }
+
     fn items(&self) -> u32 {
-        if self.kind == Kind::Directory {
+        if self.kind() == Kind::Directory {
             self.items_or_group
         } else {
             0
@@ -118,11 +218,104 @@ impl Node {
     }
 
     fn first_child(&self) -> u32 {
-        if self.kind == Kind::Directory {
+        if self.kind() == Kind::Directory {
             self.first_child_or_next_link
         } else {
             NONE
         }
+    }
+}
+
+/// The names of all entries in one buffer, each as a LEB128 length and its bytes. During a job
+/// a name already in the buffer is stored once: most names in a developer's folder repeat
+/// (`index.js`, `package.json`). The lookup is dropped when the job ends.
+#[derive(Default)]
+struct Names {
+    bytes: Vec<u8>,
+    /// Name hash to the start of its first copy. A hash collision just stores the name again.
+    seen: HashMap<u64, u32, BuildHasherDefault<HashIsKey>>,
+}
+
+impl Names {
+    fn get(&self, start: u32) -> &[u8] {
+        let (len, at) = self.length(start as usize);
+        &self.bytes[at..at + len]
+    }
+
+    /// The length at `start` and where the name's bytes begin.
+    fn length(&self, mut at: usize) -> (usize, usize) {
+        let (mut len, mut shift) = (0usize, 0);
+        loop {
+            let byte = self.bytes[at];
+            at += 1;
+            len |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return (len, at);
+            }
+            shift += 7;
+        }
+    }
+
+    /// Stores `name` and returns its start, or the start of an earlier copy from this job.
+    fn add(&mut self, name: &[u8]) -> u32 {
+        let hash = hash(name);
+        if let Some(&start) = self.seen.get(&hash)
+            && self.get(start) == name
+        {
+            return start;
+        }
+        let start = u32::try_from(self.bytes.len()).expect("names fit in 4 GB");
+        let mut len = name.len();
+        loop {
+            let byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len == 0 {
+                self.bytes.push(byte);
+                break;
+            }
+            self.bytes.push(byte | 0x80);
+        }
+        self.bytes.extend_from_slice(name);
+        self.seen.entry(hash).or_insert(start);
+        start
+    }
+
+    /// Ends a job: drops the lookup and the spare room.
+    fn settle(&mut self) {
+        self.seen = HashMap::default();
+        self.bytes.shrink_to_fit();
+    }
+
+    /// Keeps only the first name, the root's.
+    fn keep_root(&mut self) {
+        let (len, at) = self.length(0);
+        self.bytes.truncate(at + len);
+        self.seen.clear();
+    }
+}
+
+/// FNV-1a, 64 bits: short names hash fast and spread well enough for one lookup.
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// A hasher for keys that are a hash already.
+#[derive(Default)]
+struct HashIsKey(u64);
+
+impl std::hash::Hasher for HashIsKey {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only u64 keys")
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        self.0 = key;
     }
 }
 
@@ -150,7 +343,14 @@ struct LinkGroup {
 /// children, and its item count equals the number of entries below it.
 pub struct Tree {
     nodes: Vec<Node>,
-    names: Vec<u8>,
+    names: Names,
+    /// The sizes of the few entries past 48 bits, by node index, flagged [`FLAG_BIG`].
+    big: HashMap<u32, Sizes>,
+    /// The largest counted files outside matches, in each [`SizeMode`], kept while entries
+    /// arrive so the largest files lens needs no pass over the tree. `top_valid` turns false when
+    /// an entry is removed or changes size; then the list is rebuilt when the job ends.
+    top: [BinaryHeap<Reverse<(u64, u32)>>; 2],
+    top_valid: bool,
     /// One lookup per inode or clone id. Each path stores its group index in its node.
     links: HashMap<FileKey, u32>,
     groups: Vec<LinkGroup>,
@@ -187,21 +387,19 @@ impl<'a> Entry<'a> {
 
     /// The file name. For the root, the full root path.
     pub fn name(&self) -> &'a OsStr {
-        let node = self.node();
-        let start = node.name_start as usize;
-        OsStr::from_bytes(&self.tree.names[start..start + node.name_len as usize])
+        OsStr::from_bytes(self.tree.names.get(self.node().name_start))
     }
 
     pub fn kind(&self) -> Kind {
-        self.node().kind
+        self.node().kind()
     }
 
     pub fn state(&self) -> State {
-        self.node().state
+        self.node().state()
     }
 
     pub fn sizes(&self) -> Sizes {
-        self.node().sizes
+        self.tree.sizes_at(self.id.index)
     }
 
     /// When the entry was last modified, for a directory the newest change at any depth below it.
@@ -212,7 +410,7 @@ impl<'a> Entry<'a> {
     }
 
     pub fn size(&self, mode: SizeMode) -> u64 {
-        self.node().sizes.get(mode)
+        self.sizes().get(mode)
     }
 
     /// The number of entries below this one, at any depth. Zero for anything but a directory.
@@ -247,7 +445,10 @@ impl Tree {
     pub(crate) fn new(root: &OsStr, root_dev: u64, volume: Option<Volume>) -> Tree {
         let mut tree = Tree {
             nodes: Vec::new(),
-            names: Vec::new(),
+            names: Names::default(),
+            big: HashMap::new(),
+            top: Default::default(),
+            top_valid: true,
             links: HashMap::new(),
             groups: Vec::new(),
             vacant_group: NONE,
@@ -273,7 +474,7 @@ impl Tree {
             return None;
         }
         let node = self.nodes.get(id.index as usize)?;
-        (!node.removed).then_some(Entry { tree: self, id })
+        (!node.removed()).then_some(Entry { tree: self, id })
     }
 
     /// The id of the node at `index` in the current generation.
@@ -286,7 +487,7 @@ impl Tree {
 
     /// The root's sizes, the scan's totals.
     pub fn totals(&self) -> Sizes {
-        self.nodes[0].sizes
+        self.sizes_at(0)
     }
 
     /// Directories marked [`State::Blocked`].
@@ -368,28 +569,49 @@ impl Tree {
     pub fn reclaimable_total(&self) -> Sizes {
         let mut total = Sizes::default();
         for id in self.reclaimable() {
-            total.add(self.nodes[id.index as usize].sizes);
+            total.add(self.sizes_at(id.index));
         }
         total
     }
 
     /// The `limit` largest files in `mode`, largest first, ties by name. Everything inside a
     /// reclaimable match is left out, and so are linked and cloned paths, whose size counts at
-    /// another path. One pass over the tree with a bounded heap.
+    /// another path. Up to [`TOP_FILES`] they come from the list kept while entries arrive;
+    /// after a removal or a size change, until the job ends, from one pass over the tree.
     pub fn largest_files(&self, limit: usize, mode: SizeMode) -> Vec<EntryId> {
-        use std::cmp::Reverse;
-        use std::collections::BinaryHeap;
+        let mut files: Vec<EntryId> = if self.top_valid && limit <= TOP_FILES {
+            self.top[mode as usize]
+                .iter()
+                .map(|Reverse((_, index))| self.id_at(*index))
+                .collect()
+        } else {
+            self.scan_largest(limit, mode)
+                .into_iter()
+                .map(|Reverse((_, index))| self.id_at(index))
+                .collect()
+        };
+        files.sort_by(|a, b| {
+            let (a, b) = (Entry { tree: self, id: *a }, Entry { tree: self, id: *b });
+            b.size(mode)
+                .cmp(&a.size(mode))
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        files.truncate(limit);
+        files
+    }
 
-        let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(limit + 1);
+    /// One pass over the tree for the `limit` largest counted files outside matches.
+    fn scan_largest(&self, limit: usize, mode: SizeMode) -> BinaryHeap<Reverse<(u64, u32)>> {
+        let mut heap = BinaryHeap::with_capacity(limit + 1);
         let mut stack = vec![self.nodes[0].first_child()];
         while let Some(mut index) = stack.pop() {
             while index != NONE {
                 let node = &self.nodes[index as usize];
                 if node.rule.is_none() {
-                    if node.kind == Kind::Directory {
+                    if node.kind() == Kind::Directory {
                         stack.push(node.first_child());
-                    } else if node.kind == Kind::File && node.state == State::Ok {
-                        heap.push(Reverse((node.sizes.get(mode), index)));
+                    } else if node.kind() == Kind::File && node.state() == State::Ok {
+                        heap.push(Reverse((self.sizes_at(index).get(mode), index)));
                         if heap.len() > limit {
                             heap.pop();
                         }
@@ -398,17 +620,65 @@ impl Tree {
                 index = node.next_sibling;
             }
         }
-        let mut files: Vec<EntryId> = heap
-            .into_iter()
-            .map(|Reverse((_, index))| self.id_at(index))
-            .collect();
-        files.sort_by(|a, b| {
-            let (a, b) = (Entry { tree: self, id: *a }, Entry { tree: self, id: *b });
-            b.size(mode)
-                .cmp(&a.size(mode))
-                .then_with(|| a.name().cmp(b.name()))
-        });
-        files
+        heap
+    }
+
+    /// Offers a counted file to the kept list of largest files.
+    fn offer_top(&mut self, index: u32, sizes: Sizes) {
+        for mode in [SizeMode::Disk, SizeMode::Logical] {
+            let heap = &mut self.top[mode as usize];
+            let size = sizes.get(mode);
+            if heap.len() < TOP_FILES {
+                heap.push(Reverse((size, index)));
+            } else if heap.peek().is_some_and(|Reverse((least, _))| *least < size) {
+                heap.pop();
+                heap.push(Reverse((size, index)));
+            }
+        }
+    }
+
+    /// Both sizes of the node at `index`.
+    fn sizes_at(&self, index: u32) -> Sizes {
+        let node = &self.nodes[index as usize];
+        if node.flags & FLAG_BIG != 0 {
+            self.big[&index]
+        } else {
+            node.packed()
+        }
+    }
+
+    fn set_sizes(&mut self, index: u32, sizes: Sizes) {
+        let node = &mut self.nodes[index as usize];
+        if sizes.disk <= PACKED_MAX && sizes.logical <= PACKED_MAX {
+            node.pack(sizes);
+            if node.flags & FLAG_BIG != 0 {
+                node.flags &= !FLAG_BIG;
+                self.big.remove(&index);
+            }
+        } else {
+            node.flags |= FLAG_BIG;
+            self.big.insert(index, sizes);
+        }
+    }
+
+    /// Adds `sizes` to the node at `index`, or subtracts them.
+    fn change_sizes(&mut self, index: u32, sizes: Sizes, add: bool) {
+        let mut current = self.sizes_at(index);
+        if add {
+            current.add(sizes);
+        } else {
+            current.sub(sizes);
+        }
+        self.set_sizes(index, current);
+    }
+
+    /// Adds `sizes` to every ancestor of `index`, or subtracts them.
+    fn change_ancestors(&mut self, index: u32, sizes: Sizes, add: bool) {
+        let mut parent = self.nodes[index as usize].parent;
+        while parent != NONE {
+            self.change_sizes(parent, sizes, add);
+            parent = self.nodes[parent as usize].parent;
+        }
     }
 
     /// How many of the files inside `items` share their blocks with a path outside all of them,
@@ -472,7 +742,13 @@ impl Tree {
         if self.entry(id).is_none() || self.nodes[id.index as usize].rule.is_some() {
             return;
         }
-        self.nodes[id.index as usize].rule = Some(rule);
+        let node = &mut self.nodes[id.index as usize];
+        node.rule = Some(rule);
+        // The walker tags a directory before its entries arrive; files already here may sit in
+        // the list of largest files.
+        if node.first_child() != NONE {
+            self.top_valid = false;
+        }
         self.matched.push(id);
     }
 
@@ -509,15 +785,18 @@ impl Tree {
         if self.entry(parent)?.kind() != Kind::Directory {
             return None;
         }
-        Some(self.attach(parent, name, meta))
+        let in_match = self.in_match(parent);
+        Some(self.attach(parent, name, meta, in_match))
     }
 
     /// Adds one directory listing below `parent` and records in `walk` the entries to descend
-    /// into, with their index in the listing. Returns `false` when the parent was removed.
+    /// into, with their index in the listing. `in_match` says the parent is a reclaimable match
+    /// or inside one. Returns `false` when the parent was removed.
     pub(crate) fn insert_listing(
         &mut self,
         parent: EntryId,
         listing: &Listing,
+        in_match: bool,
         walk: &mut Vec<(EntryId, usize)>,
     ) -> bool {
         if !self
@@ -528,9 +807,9 @@ impl Tree {
         }
         self.nodes.reserve(listing.len());
         for (index, (name, meta)) in listing.iter().enumerate() {
-            let id = self.attach(parent, name, meta);
+            let id = self.attach(parent, name, meta, in_match);
             let node = &self.nodes[id.index as usize];
-            if node.kind == Kind::Directory && node.state == State::Ok {
+            if node.kind() == Kind::Directory && node.state() == State::Ok {
                 walk.push((id, index));
             }
         }
@@ -546,9 +825,10 @@ impl Tree {
             self.account(id, meta);
             return meta.kind == Kind::Directory;
         }
+        self.top_valid = false;
         let node = &mut self.nodes[id.index as usize];
         let mut child = node.first_child();
-        if node.kind == Kind::Directory {
+        if node.kind() == Kind::Directory {
             node.first_child_or_next_link = NONE;
         }
         while child != NONE {
@@ -559,13 +839,13 @@ impl Tree {
         self.unaccount(id);
         let state = self.state_of(meta);
         let node = &mut self.nodes[id.index as usize];
-        node.kind = meta.kind;
+        node.set_kind(meta.kind);
         node.items_or_group = if meta.kind == Kind::Directory {
             0
         } else {
             NONE
         };
-        node.state = state;
+        node.set_state(state);
         node.modified = meta.modified;
         self.touch(id, meta.modified);
         self.account(id, meta);
@@ -575,15 +855,17 @@ impl Tree {
     /// Empties the tree down to its root for a full rescan. Every other entry goes, with the room it
     /// took in the arena, and the next generation of ids starts, so the old ids resolve to `None`.
     fn clear(&mut self) {
+        self.set_sizes(0, Sizes::default());
         let root = &mut self.nodes[0];
-        let name_len = root.name_len as usize;
         root.first_child_or_next_link = NONE;
         root.items_or_group = 0;
-        root.sizes = Sizes::default();
-        root.state = State::Ok;
+        root.set_state(State::Ok);
         root.modified = 0;
         self.nodes.truncate(1);
-        self.names.truncate(name_len);
+        self.names.keep_root();
+        self.big.clear();
+        self.top = Default::default();
+        self.top_valid = true;
         self.links.clear();
         self.groups.clear();
         self.vacant_group = NONE;
@@ -601,16 +883,25 @@ impl Tree {
             return;
         }
         self.unaccount(id);
-        self.nodes[id.index as usize].state = State::Blocked;
+        self.nodes[id.index as usize].set_state(State::Blocked);
         self.blocked += 1;
     }
 
-    /// Returns spare arena capacity once a job is done.
+    /// Ends a job: rebuilds the list of largest files if it went stale, drops the name lookup
+    /// and returns spare capacity.
     pub(crate) fn shrink_to_fit(&mut self) {
+        if !self.top_valid {
+            self.top = [
+                self.scan_largest(TOP_FILES, SizeMode::Disk),
+                self.scan_largest(TOP_FILES, SizeMode::Logical),
+            ];
+            self.top_valid = true;
+        }
         let nodes = &self.nodes;
-        self.matched.retain(|id| !nodes[id.index as usize].removed);
+        self.matched
+            .retain(|id| !nodes[id.index as usize].removed());
         self.nodes.shrink_to_fit();
-        self.names.shrink_to_fit();
+        self.names.settle();
         self.groups.shrink_to_fit();
         self.matched.shrink_to_fit();
     }
@@ -631,8 +922,9 @@ impl Tree {
         }
     }
 
-    /// Adds a fresh entry as the first child of a live `parent` and accounts for it.
-    fn attach(&mut self, parent: EntryId, name: &[u8], meta: &Meta) -> EntryId {
+    /// Adds a fresh entry as the first child of a live `parent` and accounts for it. A counted
+    /// file outside a match is offered to the list of largest files.
+    fn attach(&mut self, parent: EntryId, name: &[u8], meta: &Meta, in_match: bool) -> EntryId {
         let state = self.state_of(meta);
         let id = self.push_node(name, meta.kind, state, parent.index);
         let first = std::mem::replace(
@@ -646,40 +938,26 @@ impl Tree {
             node.rule = meta.rule;
             self.matched.push(id);
         }
-        self.for_ancestors(id, |node| node.items_or_group += 1);
+        let mut ancestor = parent.index;
+        while ancestor != NONE {
+            let node = &mut self.nodes[ancestor as usize];
+            node.items_or_group += 1;
+            ancestor = node.parent;
+        }
         self.touch(id, meta.modified);
         self.account(id, meta);
+        let node = &self.nodes[id.index as usize];
+        if !in_match && node.kind() == Kind::File && node.state() == State::Ok {
+            self.offer_top(id.index, self.sizes_at(id.index));
+        }
         id
     }
 
     fn push_node(&mut self, name: &[u8], kind: Kind, state: State, parent: u32) -> EntryId {
         let id = self.id_at(u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries"));
-        self.nodes.push(Node {
-            modified: 0,
-            name_start: u32::try_from(self.names.len()).expect("names fit in 4 GB"),
-            name_len: u16::try_from(name.len()).expect("a name is at most NAME_MAX bytes"),
-            kind,
-            state,
-            rule: None,
-            removed: false,
-            parent,
-            first_child_or_next_link: NONE,
-            next_sibling: NONE,
-            items_or_group: if kind == Kind::Directory { 0 } else { NONE },
-            sizes: Sizes::default(),
-        });
-        self.names.extend_from_slice(name);
+        let name_start = self.names.add(name);
+        self.nodes.push(Node::new(kind, state, parent, name_start));
         id
-    }
-
-    /// Runs `f` on every ancestor of `id`, nearest first.
-    fn for_ancestors(&mut self, id: EntryId, mut f: impl FnMut(&mut Node)) {
-        let mut parent = self.nodes[id.index as usize].parent;
-        while parent != NONE {
-            let node = &mut self.nodes[parent as usize];
-            f(node);
-            parent = node.parent;
-        }
     }
 
     /// Raises the modification time of the ancestors of `id` to `modified`. Every directory's time
@@ -698,8 +976,8 @@ impl Tree {
 
     /// Adds `sizes` to an entry and all its ancestors.
     fn grow(&mut self, id: EntryId, sizes: Sizes) {
-        self.nodes[id.index as usize].sizes.add(sizes);
-        self.for_ancestors(id, |node| node.sizes.add(sizes));
+        self.change_sizes(id.index, sizes, true);
+        self.change_ancestors(id.index, sizes, true);
     }
 
     /// Gives a fresh entry its own sizes from `meta`, joining a group if it is a full clone or has
@@ -707,7 +985,7 @@ impl Tree {
     /// changed size since its counted path was read moves the group to the new sizes.
     fn account(&mut self, id: EntryId, meta: &Meta) {
         let node = &self.nodes[id.index as usize];
-        if node.state != State::Ok {
+        if node.state() != State::Ok {
             return;
         }
         let own = Sizes {
@@ -719,7 +997,7 @@ impl Tree {
             },
         };
         let key = match meta.clone {
-            _ if node.kind == Kind::Directory => None,
+            _ if node.kind() == Kind::Directory => None,
             Some(clone) => Some(FileKey {
                 id: clone,
                 clone: true,
@@ -774,13 +1052,14 @@ impl Tree {
         self.nodes[last as usize].first_child_or_next_link = id.index;
         let node = &mut self.nodes[id.index as usize];
         node.items_or_group = slot;
-        node.state = if key.clone {
+        node.set_state(if key.clone {
             State::Cloned
         } else {
             State::Linked
-        };
-        let old = self.nodes[first as usize].sizes;
+        });
+        let old = self.sizes_at(first);
         if old != own {
+            self.top_valid = false;
             let counted = self.id_at(first);
             self.shrink(counted, old);
             self.grow(counted, own);
@@ -790,28 +1069,29 @@ impl Tree {
 
     /// Takes `sizes` out of an entry and all its ancestors.
     fn shrink(&mut self, id: EntryId, sizes: Sizes) {
-        self.nodes[id.index as usize].sizes.sub(sizes);
-        self.for_ancestors(id, |node| node.sizes.sub(sizes));
+        self.change_sizes(id.index, sizes, false);
+        self.change_ancestors(id.index, sizes, false);
     }
 
     /// Takes an entry's own sizes back out of it and its ancestors, as if it had none. The entry
     /// must have no children. A counted link or clone hands its sizes to another path.
     fn unaccount(&mut self, id: EntryId) {
-        let own = std::mem::take(&mut self.nodes[id.index as usize].sizes);
-        self.for_ancestors(id, |node| node.sizes.sub(own));
+        let own = self.sizes_at(id.index);
+        self.set_sizes(id.index, Sizes::default());
+        self.change_ancestors(id.index, own, false);
         self.leave_link_group(id, own);
         let node = &mut self.nodes[id.index as usize];
-        if node.state == State::Blocked {
+        if node.state() == State::Blocked {
             self.blocked -= 1;
         }
-        node.state = State::Ok;
+        node.set_state(State::Ok);
     }
 
     /// Removes `id` from its group of links or clones. If it was the counted path, the first remaining
     /// path that isn't removed becomes counted and gets the sizes.
     fn leave_link_group(&mut self, id: EntryId, sizes: Sizes) {
         let node = &mut self.nodes[id.index as usize];
-        if node.kind == Kind::Directory || node.items_or_group == NONE {
+        if node.kind() == Kind::Directory || node.items_or_group == NONE {
             return;
         }
         let slot = std::mem::replace(&mut node.items_or_group, NONE);
@@ -829,7 +1109,7 @@ impl Tree {
             return;
         }
         // A subtree removal marks all its paths before accounting for any of them.
-        while next != NONE && self.nodes[next as usize].removed {
+        while next != NONE && self.nodes[next as usize].removed() {
             let removed = &mut self.nodes[next as usize];
             removed.items_or_group = NONE;
             next = std::mem::replace(&mut removed.first_child_or_next_link, NONE);
@@ -840,7 +1120,8 @@ impl Tree {
             group.last_or_next_vacant = std::mem::replace(&mut self.vacant_group, slot);
             return;
         }
-        self.nodes[next as usize].state = State::Ok;
+        self.nodes[next as usize].set_state(State::Ok);
+        self.top_valid = false;
         self.grow(self.id_at(next), sizes);
     }
 
@@ -866,14 +1147,18 @@ impl Tree {
     /// Subtracts a subtree from its ancestors and marks it removed. The caller has already taken
     /// it out of its parent's child list.
     fn drop_subtree(&mut self, top: EntryId) {
-        let (sizes, items) = {
-            let node = &self.nodes[top.index as usize];
-            (node.sizes, node.items() + 1)
-        };
-        self.for_ancestors(top, |node| {
-            node.sizes.sub(sizes);
+        self.top_valid = false;
+        let (sizes, items) = (
+            self.sizes_at(top.index),
+            self.nodes[top.index as usize].items() + 1,
+        );
+        self.change_ancestors(top.index, sizes, false);
+        let mut ancestor = self.nodes[top.index as usize].parent;
+        while ancestor != NONE {
+            let node = &mut self.nodes[ancestor as usize];
             node.items_or_group -= items;
-        });
+            ancestor = node.parent;
+        }
         let mut subtree = vec![top];
         let mut index = 0;
         while index < subtree.len() {
@@ -885,13 +1170,18 @@ impl Tree {
         // about to go too.
         for id in &subtree {
             let node = &mut self.nodes[id.index as usize];
-            node.removed = true;
-            if node.state == State::Blocked {
+            node.set_removed();
+            if node.state() == State::Blocked {
                 self.blocked -= 1;
             }
         }
-        for id in subtree {
-            self.leave_link_group(id, self.nodes[id.index as usize].sizes);
+        for id in &subtree {
+            self.leave_link_group(*id, self.sizes_at(id.index));
+        }
+        if !self.big.is_empty() {
+            for id in subtree {
+                self.big.remove(&id.index);
+            }
         }
     }
 }
@@ -961,7 +1251,7 @@ pub(crate) mod tests {
         wait(job);
         let root = scan.read().root();
         let old = find(&scan.read(), "a/one");
-        let lengths = |tree: &Tree| (tree.nodes.len(), tree.names.len());
+        let lengths = |tree: &Tree| (tree.nodes.len(), tree.names.bytes.len());
 
         wait(scan.rescan(root));
         let once = lengths(&scan.read());
@@ -980,7 +1270,7 @@ pub(crate) mod tests {
 
     #[test]
     fn node_stays_small() {
-        assert_eq!(std::mem::size_of::<Node>(), 48);
+        assert_eq!(std::mem::size_of::<Node>(), 40);
     }
 
     #[test]
@@ -1065,6 +1355,91 @@ pub(crate) mod tests {
         };
         assert_eq!(names(&tree, 3), ["big", "one", "mid"]);
         assert_eq!(names(&tree, 10), ["big", "one", "mid", "small"]);
+    }
+
+    #[test]
+    fn repeated_names_are_stored_once_and_long_ones_survive() {
+        let long = "n".repeat(300);
+        let tree = TreeBuilder::new("/r")
+            .file("a/index.js", 1, 1)
+            .file("b/index.js", 1, 1)
+            .file(format!("a/{long}"), 1, 1)
+            .build();
+        let (a, b) = (find(&tree, "a/index.js"), find(&tree, "b/index.js"));
+        assert_eq!(
+            tree.nodes[a.index as usize].name_start,
+            tree.nodes[b.index as usize].name_start
+        );
+        assert_eq!(tree.entry(b).unwrap().name(), "index.js");
+        assert_eq!(
+            tree.entry(find(&tree, &format!("a/{long}")))
+                .unwrap()
+                .name(),
+            long.as_str()
+        );
+        assert_eq!(tree.entry(tree.root()).unwrap().name(), "/r");
+    }
+
+    #[test]
+    fn sizes_past_48_bits_stay_exact() {
+        let huge = 1u64 << 50;
+        let mut tree = TreeBuilder::new("/r")
+            .file("a/sparse", 4096, huge)
+            .file("a/sparse2", 4096, huge)
+            .file("b/small", 10, 10)
+            .build();
+        assert_eq!(tree.totals().logical, 2 * huge + 10);
+        assert_eq!(
+            tree.entry(find(&tree, "a")).unwrap().sizes().logical,
+            2 * huge
+        );
+        assert!(tree.remove(find(&tree, "a")));
+        assert_eq!(
+            tree.totals(),
+            Sizes {
+                disk: 10,
+                logical: 10
+            }
+        );
+        assert!(tree.big.is_empty());
+        assert_consistent(&tree);
+    }
+
+    #[test]
+    fn the_kept_largest_files_match_a_full_pass() {
+        let mut builder = TreeBuilder::new("/r");
+        for n in 0..50u64 {
+            builder = builder.file(format!("d{}/f{n}", n % 7), n * 100 + 1, n);
+        }
+        let mut tree = builder.build();
+        let pass = |tree: &Tree, mode| {
+            let mut files: Vec<_> = tree
+                .scan_largest(10, mode)
+                .into_iter()
+                .map(|r| r.0.1)
+                .collect();
+            files.sort_by_key(|index| std::cmp::Reverse(tree.sizes_at(*index).get(mode)));
+            files
+                .into_iter()
+                .map(|index| tree.id_at(index))
+                .collect::<Vec<_>>()
+        };
+        assert!(tree.top_valid);
+        for mode in [SizeMode::Disk, SizeMode::Logical] {
+            assert_eq!(tree.largest_files(10, mode), pass(&tree, mode));
+        }
+        assert!(tree.remove(find(&tree, "d0")));
+        assert!(!tree.top_valid);
+        assert_eq!(
+            tree.largest_files(10, SizeMode::Disk),
+            pass(&tree, SizeMode::Disk)
+        );
+        tree.shrink_to_fit();
+        assert!(tree.top_valid);
+        assert_eq!(
+            tree.largest_files(10, SizeMode::Disk),
+            pass(&tree, SizeMode::Disk)
+        );
     }
 
     #[test]
