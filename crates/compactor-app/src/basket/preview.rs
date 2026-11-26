@@ -19,12 +19,12 @@ use std::time::{Duration, SystemTime};
 
 use compactor_scan::{EntryId, Sizes, Volume};
 
+use crate::root::Dialogs;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled,
     Task, WeakEntity, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
-use gpui_component::WindowExt;
 
 use super::apply::{self, Helper, Job, Outcome, Skip};
 use super::model::Destination;

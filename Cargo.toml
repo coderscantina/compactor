@@ -11,12 +11,10 @@ publish = false
 repository = "https://github.com/coderscantina/compactor"
 
 [workspace.dependencies]
-# gpui-component 0.11.0 depends on the gpui-pre snapshots on crates.io, not on Zed git.
-# A git gpui would build a second, incompatible gpui, so both pin to the same exact snapshot.
+# The gpui-pre snapshot on crates.io, not Zed git: Shot Studio uses the same one.
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 # The macOS platform behind gpui::Application, same snapshot.
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14" }
-gpui-component = "=0.11.0"
 libc = "0.2"
 tempfile = "3"
 # Parser with spans for line-numbered rule errors. Without default features it skips the serializer and serde.

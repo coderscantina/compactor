@@ -6,13 +6,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::root::Root;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, ImageSource,
     InteractiveElement, IntoElement, KeyBinding, ObjectFit, ParentElement, Render, RenderImage,
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, SvgSize,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point, px, size,
 };
-use gpui_component::Root;
 
 use crate::actions::CloseWindow;
 use crate::theme::{self, Palette, TEXT_SM, TRAFFIC_LIGHTS};

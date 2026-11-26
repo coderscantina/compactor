@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use crate::root::Tooltip;
 use compactor_scan::{Entry, EntryId, SizeMode, Sizes, Tree};
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -14,7 +15,6 @@ use gpui::{
     Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder, px,
     uniform_list,
 };
-use gpui_component::tooltip::Tooltip;
 
 use super::model::{Basket, Destination, MarkOrigin, Marked};
 use super::parts::{self, Tone};
@@ -326,7 +326,7 @@ impl BasketPanel {
                         .id(("basket-item", index))
                         .h(ROW_HEIGHT)
                         .px(px(4.))
-                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                        .tooltip(move |_, cx| Tooltip::view(path.clone(), cx))
                         .child(
                             div()
                                 .size_full()

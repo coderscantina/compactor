@@ -20,6 +20,7 @@ pub mod picker;
 pub mod platform;
 pub mod prefs;
 pub mod reclaimable;
+pub mod root;
 pub mod scan_window;
 pub mod settings;
 pub mod simulators;
@@ -32,8 +33,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::root::Root;
 use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions};
-use gpui_component::Root;
 
 use actions::{
     AboutCompactor, ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowDeletionLog,
