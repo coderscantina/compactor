@@ -20,7 +20,11 @@ use crate::update_check::{self, REPO};
 
 const CONTEXT: &str = "About";
 const WIDTH: f32 = 400.;
+/// The height with the update notice. Without it the window is `NOTICE` shorter, so the links
+/// keep their distance to the description.
 const HEIGHT: f32 = 420.;
+/// The notice's line and its margin above.
+const NOTICE: f32 = 28. + 14.;
 /// The icon's box. The artwork keeps a 100 of 1024 margin, so the tile shows at about 90 px.
 const ICON: f32 = 112.;
 /// Two device pixels per point.
@@ -39,7 +43,7 @@ pub fn show(cx: &mut App) {
         crate::bring_forward(handle, cx);
         return;
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(height(cx))), cx);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -59,6 +63,15 @@ pub fn show(cx: &mut App) {
     );
     if let Err(error) = opened {
         eprintln!("compactor: the about window didn't open: {error}");
+    }
+}
+
+/// The window's height for what it shows now.
+fn height(cx: &App) -> f32 {
+    if update_check::available(cx).is_some() {
+        HEIGHT
+    } else {
+        HEIGHT - NOTICE
     }
 }
 
@@ -144,8 +157,12 @@ impl About {
 }
 
 impl Render for About {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
+        let wanted = px(height(cx));
+        if window.viewport_size().height != wanted {
+            window.resize(size(px(WIDTH), wanted));
+        }
         let version = if self.copied {
             "Copied".to_string()
         } else {
@@ -205,7 +222,8 @@ impl Render for About {
                     .child("See where disk space goes and remove what you mark."),
             )
             .children(
-                update_check::notice(&palette, cx).map(|notice| notice.mt(px(14.)).px(px(0.))),
+                update_check::notice(&palette, cx)
+                    .map(|notice| notice.mt(px(NOTICE - 28.)).px(px(0.))),
             )
             .child(div().flex_1())
             .child(
