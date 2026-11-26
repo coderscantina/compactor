@@ -1,33 +1,34 @@
 # Status
 
-Updated 2026-11-26, after Mike settled the open decisions and the pre-release work landed: the password prompt per helper Apply (0010), an own text field, the update notice, the four known gaps, fat LTO, notarizing with a keychain profile, the shared Homebrew tap, the About window, Apple Silicon only and version 26.11.26. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. The first release, 26.11.26, is prepared but not cut: `main` holds the release candidate locally, and notarizing waits on Mike's Apple credentials. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
-- `main`: the kickoff doc set and the community files, pushed to `origin` (github.com/coderscantina/compactor).
-- `milestone/v1`: milestones 01 to 08, the bundle part of 09, the scan window redesign and round 3. Not pushed.
-- `integration/release-1.0`: `milestone/v1` plus the decisions of 2026-11-25 and the pre-release work. Format, all four lint runs and 165 tests pass, `trust.sh` passed 31 checks on the helper branch. The icon stays the stacked bars for now. Not pushed. Mike holds the merge into `main` and the push until right before the release.
-- No task branches and no worktrees are left. The three old scan window variant branches are gone.
+- `main`: fast-forwarded locally to the release candidate, 97 commits ahead of `origin/main`. Not pushed.
+- `integration/release-1.0` and `milestone/v1`: merged into `main`, can be deleted after the push.
+- No task branches or worktrees.
 
 ## Outside this repo
 
-- `../homebrew-tap`: a local git repo for `coderscantina/homebrew-tap` with the Compactor cask (arm64 only) (placeholder version and sha256 until the release), druck and pr0be formulae from their current releases, and a Shot Studio cask stub. `brew style` passes. Not created on GitHub, that waits for Mike's go.
+- `../homebrew-tap`: a local git repo for `coderscantina/homebrew-tap` with the Compactor cask (arm64, version and sha256 filled in after the release), druck and pr0be formulae and a Shot Studio cask stub. `brew style` passes. Not on GitHub yet.
 
 ## Uncommitted work
 
-None. `dist/` (ignored) holds `Compactor.app` 26.11.26, arm64 only, signed with the Developer ID, not notarized (16 MB, app binary 15.5 MB stripped), and `Compactor-26.11.26.dmg` (8.1 MB). `docs/evidence/m09/` holds the update notice screenshots (ignored by git).
+None. `dist/` (ignored) holds a signed, not notarized `Compactor.app` 26.11.26 built before the follow-ups.
 
 ## Running
 
 Nothing.
 
-## Waiting on Mike
+## Release steps left
 
-- Create and push `coderscantina/homebrew-tap` from `../homebrew-tap`.
-- Store the notary credentials once: `xcrun notarytool store-credentials <name>`, then `scripts/bundle.sh --notarize --keychain-profile=<name>`.
-- The root checks during the release pass: the steps in [the helper evidence](evidence/m08-root-helper.md), now with the password prompt, cancel and switch-off.
+1. Mike stores the notary credentials once: `xcrun notarytool store-credentials compactor --apple-id <id> --team-id 3XA3ND2F7P --password <app-specific password>`.
+2. `./release.sh --keychain-profile=compactor <highlights.md>` on `main`: writes CHANGELOG.md, commits `🔖 release 26.11.26`, tags `v26.11.26` and builds the notarized DMG. The highlights text is in the release thread; the first release takes highlights only.
+3. The root checks on that build, with Mike's password: the steps in [the helper evidence](evidence/m08-root-helper.md).
+4. `spctl` and `stapler validate` on the app and the DMG, then the DMG on the second Apple Silicon Mac.
+5. With Mike's go: `git push --atomic origin HEAD:main refs/tags/v26.11.26`, `gh release create` with the DMG (release.sh prints both), then fill in the cask's version and sha256 and create and push the tap.
 
-## Next
+## Known findings
 
-1. Release gate remainder ([09](milestones/09-release-gate.md)): `release.sh` and the changelog flow, the benchmark against the targets on the release build, the keyboard walk through the control channel, every milestone's criteria once more, the root checks, notarizing, the DMG on the second Apple Silicon Mac, then merge, push, tag and fill in the cask.
-2. Small follow-ups: the text field's colors into `theme.rs`, gpui-component's unused `input` key bindings, the settings window clipping the root helper row.
+- In a tight row the name truncates before its note ("n… Node modules"), the opposite of design.md's rule that a note shrinks first. Seen in the scan window at the default 252 px column width.
+- The root helper row in settings was only seen as "Not part of this build"; a build with the helper may render it taller.
