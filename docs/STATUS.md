@@ -1,12 +1,12 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, is built on a branch and not committed. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, is committed on a branch, not merged. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
 - `main`: pushed, at the release plus a status note (`604c79d`).
-- `m10-insight-and-rules`: local, from `604c79d`, all of milestone 10 as uncommitted changes. Checks pass. Waits for Mike's go to commit; the release follows on 2026-11-27.
-- No worktrees.
+- `m10-insight-and-rules`: local, from `604c79d`, milestone 10 in three commits (`315139f`, `66db8f8`, `4b7bc0b`) plus this status. Checks pass. Not pushed or merged; the release follows on 2026-11-27.
+- `perf/scan-footprint`: a delegated GPT-6.2 Sol agent works on scanner speed and memory in its own T3 worktree, started from the milestone 10 commits. It commits there and doesn't merge.
 
 ## Outside this repo
 
@@ -15,13 +15,13 @@ Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.2
 
 ## Uncommitted work
 
-Milestone 10 on `m10-insight-and-rules`, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
+None on `m10-insight-and-rules`. Milestone 10, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
 
 `dist/` (ignored) holds the released `Compactor.app` and `Compactor-26.11.26.dmg`. The notary profile `compactor` is in Mike's keychain for the next `./release.sh --keychain-profile=compactor`.
 
 ## Running
 
-Nothing.
+- The delegated performance agent on `perf/scan-footprint`. Its report says which changes to keep.
 
 ## Not checked before the release
 
