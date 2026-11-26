@@ -57,6 +57,10 @@ pub struct Palette {
     pub kbd: Rgba,
     pub kbd_text: Rgba,
     pub danger: Rgba,
+    /// The bordered text field's fill.
+    pub field: Rgba,
+    /// The bordered text field's border while it has no focus.
+    pub field_border: Rgba,
     pub accent: Accent,
     /// The button of a permanent delete. Takes a white label.
     pub danger_fill: Rgba,
@@ -71,6 +75,8 @@ pub struct Accent {
     pub fill: Rgba,
     /// Text and icons on `fill`, chosen for contrast.
     pub on_fill: Rgba,
+    /// The ring around a focused text field: `fill` at 45 percent.
+    pub ring: Rgba,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -120,27 +126,33 @@ impl AccentPreset {
     pub fn colors(self, mode: Mode) -> Accent {
         let dark = mode == Mode::Dark;
         let ink = hex(0x15110a);
-        match self {
-            AccentPreset::Orange => Accent {
-                bar: if dark { hex(0xff7a1a) } else { hex(0xdc4d06) },
-                fill: hex(0xc2410c),
-                on_fill: hex(0xffffff),
-            },
-            AccentPreset::Amber => Accent {
-                bar: if dark { hex(0xfbbf24) } else { hex(0xc2620a) },
-                fill: hex(0xf59e0b),
-                on_fill: ink,
-            },
-            AccentPreset::Emerald => Accent {
-                bar: if dark { hex(0x34d399) } else { hex(0x058a5f) },
-                fill: hex(0x10b981),
-                on_fill: ink,
-            },
-            AccentPreset::Cyan => Accent {
-                bar: if dark { hex(0x22d3ee) } else { hex(0x0a7fa0) },
-                fill: hex(0x06b6d4),
-                on_fill: ink,
-            },
+        let (bar, fill, on_fill) = match self {
+            AccentPreset::Orange => (
+                if dark { hex(0xff7a1a) } else { hex(0xdc4d06) },
+                hex(0xc2410c),
+                hex(0xffffff),
+            ),
+            AccentPreset::Amber => (
+                if dark { hex(0xfbbf24) } else { hex(0xc2620a) },
+                hex(0xf59e0b),
+                ink,
+            ),
+            AccentPreset::Emerald => (
+                if dark { hex(0x34d399) } else { hex(0x058a5f) },
+                hex(0x10b981),
+                ink,
+            ),
+            AccentPreset::Cyan => (
+                if dark { hex(0x22d3ee) } else { hex(0x0a7fa0) },
+                hex(0x06b6d4),
+                ink,
+            ),
+        };
+        Accent {
+            bar,
+            fill,
+            on_fill,
+            ring: Rgba { a: 0.45, ..fill },
         }
     }
 }
@@ -167,6 +179,8 @@ impl Palette {
                 kbd: hex(0x22252b),
                 kbd_text: hex(0xa6aeba),
                 danger: hex(0xff6b63),
+                field: hexa(0xffffff, 0.035),
+                field_border: hex(0x2f2f2f),
                 accent,
                 danger_fill: hex(0xc8281e),
             },
@@ -188,6 +202,8 @@ impl Palette {
                 kbd: hex(0xdfe2e6),
                 kbd_text: hex(0x4a515b),
                 danger: hex(0xb42318),
+                field: hex(0xf8f9fa),
+                field_border: hex(0xe5e5e5),
                 accent,
                 danger_fill: hex(0xc8281e),
             },

@@ -15,12 +15,11 @@ use gpui::{
     InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
     ShapedLine, SharedString, Style, Styled, Subscription, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::FluentBuilder, px, relative, rgb,
-    rgba, size,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::{self, Mode, RADIUS, TEXT_BASE};
+use crate::theme::{self, RADIUS, TEXT_BASE};
 
 actions!(
     text_field,
@@ -768,18 +767,16 @@ impl Render for TextField {
             .text_size(TEXT_BASE)
             .text_color(colors.text)
             .when(self.bordered, |field| {
-                let (fill, border) = match colors.mode {
-                    Mode::Dark => (rgba(0xffffff09), rgb(0x2f2f2f)),
-                    Mode::Light => (colors.canvas, rgb(0xe5e5e5)),
-                };
-                let mut ring = colors.accent.fill;
-                ring.a = 0.45;
                 field
                     .relative()
-                    .bg(fill)
+                    .bg(colors.field)
                     .rounded(RADIUS)
                     .border_1()
-                    .border_color(if focused { colors.accent.fill } else { border })
+                    .border_color(if focused {
+                        colors.accent.fill
+                    } else {
+                        colors.field_border
+                    })
                     .when(focused, |field| {
                         field.child(
                             div()
@@ -790,7 +787,7 @@ impl Render for TextField {
                                 .left(px(-4.))
                                 .rounded(RADIUS + px(3.))
                                 .border_3()
-                                .border_color(ring),
+                                .border_color(colors.accent.ring),
                         )
                     })
             })
