@@ -1,11 +1,11 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, and the scan footprint work are merged into `main`, not pushed. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
-- `main`: local, ahead of `origin/main` by milestone 10 and the scan footprint work (`bc6dd8f`). Not pushed. The release of these changes follows on 2026-11-27.
-- `perf/footprint-2`: from `main`, two commits (`bbe4231`, `1ef9ca6`) and this status: a 40-byte node, names stored once, a kept list of largest files. Heap per entry 52.3 → 40.3 on the capacity fixture and 70.9 → 53.1 on `~/Development`, footprint lower on both, totals equal. Checks pass. Waits for Mike's go to merge into `main`.
+- `main`: local, ahead of `origin/main` by milestone 10, the scan footprint work and `perf/footprint-2` (merge `0377825`): a 40-byte node, names stored once, a kept list of largest files. Not pushed. The release of these changes follows on 2026-11-27.
+- No other branches.
 - No worktrees.
 
 ## Outside this repo
