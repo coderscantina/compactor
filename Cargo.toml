@@ -25,5 +25,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 [profile.release]
 debug = "line-tables-only"
 # Fat LTO cuts the stripped binary from 22.9 to 18.3 MB (arm64), under the 20 MB per slice budget
-# of 0008. Unwinding stays, so a panic on the scan thread is survivable.
+# of 0008; one codegen unit takes another 0.65 MB off (0012). Unwinding stays, so a panic on the
+# scan thread is survivable.
 lto = "fat"
+codegen-units = 1
