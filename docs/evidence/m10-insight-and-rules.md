@@ -57,3 +57,7 @@ Also: `only_backup_snapshots_count` and an APFS disk image with a blocked folder
 ## Found on the way
 
 - On FAT32 through FSKit, `ATTR_FILE_ALLOCSIZE` reads 512 bytes for a 300 KB file, so space on disk is far too low there. Same on `main`.
+
+## Follow-up: scan footprint
+
+Commit `1415168`, by a delegated agent, keeps one indexed group per inode or clone id and tracks each group's paths in fields that file nodes leave unused. Medians of three alternating runs: `~/Development` 79.1 to 70.7 heap bytes per entry, full scan 7.375 to 7.371 s, 5,000 rescans of one file 762 to 29 ms; capacity unchanged (52.3 bytes, 2.65 s). Totals equal `4b7bc0b` on both trees. Checked again after the merge: one run on `~/Development` gave 70.7 bytes per entry in 7.56 s.

@@ -15,7 +15,7 @@ Mark a milestone complete only after its acceptance criteria pass and an evidenc
 | 07 | [Find, palette and actions](07-find-palette-and-actions.md) | 03 | App, Platform | Complete, merged and checked at integration. The text field is replaced before 1.0, see 0009 ([evidence](../evidence/m07-find-palette-and-actions.md), [integration](../evidence/integration-wave3.md)) |
 | 08 | [Root helper](08-root-helper.md) | 02, 04 | Platform | In progress: built and tested as the ordinary user, the security review's findings fixed. The password prompt per Apply ([0010](../decisions/0010-authorization-prompt-for-helper-deletes.md)) is adopted and being built, the root criteria run in the release pass with Mike's password ([evidence](../evidence/m08-root-helper.md#security-review-and-fixes)) |
 | 09 | [Release gate](09-release-gate.md) | 01 to 08 | Core | In progress |
-| 10 | [Insight and rules](10-insight-and-rules.md) | 01 to 09 | Core, App | Built on `m10-insight-and-rules`, not committed or merged. Every criterion passes; a non-zero snapshot count and the helper path are unverified ([evidence](../evidence/m10-insight-and-rules.md)) |
+| 10 | [Insight and rules](10-insight-and-rules.md) | 01 to 09 | Core, App | Complete, merged into `main` with the scan footprint work (`1415168`). Every criterion passes; a non-zero snapshot count and the helper path are unverified ([evidence](../evidence/m10-insight-and-rules.md)) |
 
 The design round at the start of 03 needs only 01 and can run while 02 is built. The scanner half of 05 (rule parsing and matching) needs only 02 and can start beside 03.
 

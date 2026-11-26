@@ -1,12 +1,11 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, is committed on a branch, not merged. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, and the scan footprint work are merged into `main`, not pushed. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
-- `main`: pushed, at the release plus a status note (`604c79d`).
-- `m10-insight-and-rules`: local, from `604c79d`, milestone 10 in three commits (`315139f`, `66db8f8`, `4b7bc0b`) plus this status. Checks pass. Not pushed or merged; the release follows on 2026-11-27.
-- `perf/scan-footprint`: one commit, `1415168` (⚡ cut memory for hard links and full clones), from `4b7bc0b`, in the T3 worktree `~/.t3/worktrees/sweeper/t3-01b55798-287b8af8bec6bb70`. Only `tree.rs`. Heap on `~/Development` 79.1 to 70.7 bytes per entry, single-file rescans there 26 times faster, scan time and totals unchanged. Checks pass. Waits for Mike's go to merge into `m10-insight-and-rules`.
+- `main`: local, ahead of `origin/main` by milestone 10 and the scan footprint work (`422cd7b`). Not pushed. The release of these changes follows on 2026-11-27.
+- No other branches or worktrees.
 
 ## Outside this repo
 
@@ -15,7 +14,7 @@ Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.2
 
 ## Uncommitted work
 
-None on `m10-insight-and-rules`. Milestone 10, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
+None. Milestone 10, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
 
 `dist/` (ignored) holds the released `Compactor.app` and `Compactor-26.11.26.dmg`. The notary profile `compactor` is in Mike's keychain for the next `./release.sh --keychain-profile=compactor`.
 
@@ -32,7 +31,7 @@ Nothing.
 
 ## Known findings
 
-- Milestone 10 costs about 10% scan time and 12 bytes per entry (4 after `perf/scan-footprint`) on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
+- Milestone 10 costs about 10% scan time and 12 bytes per entry (about 4 after the scan footprint work) on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
 - On FAT32 through FSKit, space on disk reads 512 bytes for a 300 KB file. Same on `main`.
 - "Delete from the Trash" fails without Full Disk Access ("Operation not permitted").
 - The root helper row in settings was only seen as "Not part of this build"; a build with the helper may render it taller.
