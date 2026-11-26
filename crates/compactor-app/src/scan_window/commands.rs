@@ -26,7 +26,7 @@ pub fn summary(tree: &Tree, column: &Column, mode: SizeMode) -> String {
                     continue;
                 };
                 let size = match entry.state() {
-                    State::Ok | State::Linked => format::size(entry.size(mode)),
+                    State::Ok | State::Linked | State::Cloned => format::size(entry.size(mode)),
                     State::Blocked | State::OtherVolume => "–".to_string(),
                 };
                 (size, entry.name().to_string_lossy().into_owned())

@@ -12,6 +12,7 @@
 //! latest_release = 26.12.3
 //! access_hint = true
 //! helper_hint = true
+//! deletion_log = false
 //! column_widths = 380 160
 //! recent = 1764072000 /Users/mike/Development
 //! ```
@@ -54,6 +55,8 @@ pub struct Prefs {
     pub access_hint: bool,
     /// Whether folders and items only root can reach offer the root helper.
     pub helper_hint: bool,
+    /// Whether an Apply writes what it removed to the deletion log, see [`crate::deletion_log`].
+    pub deletion_log: bool,
     /// The last width the user set for each column position, in pixels. A new scan window
     /// starts with them, positions past the end use the default.
     pub column_widths: Vec<f32>,
@@ -79,6 +82,7 @@ impl Default for Prefs {
             latest_release: None,
             access_hint: true,
             helper_hint: true,
+            deletion_log: false,
             column_widths: Vec::new(),
             recents: Vec::new(),
         }
@@ -146,6 +150,7 @@ impl Prefs {
                 }
                 "access_hint" => prefs.access_hint = value != "false",
                 "helper_hint" => prefs.helper_hint = value != "false",
+                "deletion_log" => prefs.deletion_log = value == "true",
                 "column_widths" => {
                     prefs.column_widths = value
                         .split_whitespace()
@@ -184,12 +189,13 @@ impl Prefs {
         };
         let mut text = format!(
             "appearance = {appearance}\naccent = {}\nsize_mode = {size_mode}\nterminal = {}\n\
-             update_check = {}\naccess_hint = {}\nhelper_hint = {}\n",
+             update_check = {}\naccess_hint = {}\nhelper_hint = {}\ndeletion_log = {}\n",
             accent_name(self.accent),
             self.terminal.replace('\n', " ").trim(),
             self.update_check,
             self.access_hint,
             self.helper_hint,
+            self.deletion_log,
         );
         if let Some(checked) = self.update_checked {
             let seconds = checked
@@ -329,6 +335,7 @@ mod tests {
             latest_release: Some("26.12.3".into()),
             access_hint: false,
             helper_hint: false,
+            deletion_log: true,
             column_widths: vec![380., 160.5],
             recents: Vec::new(),
         };

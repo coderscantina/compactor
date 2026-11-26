@@ -28,7 +28,7 @@ use crate::theme::{
 const CONTEXT: &str = "Settings";
 const CONTROL: &str = "SettingsControl";
 const WIDTH: f32 = 540.;
-const HEIGHT: f32 = 436.;
+const HEIGHT: f32 = 480.;
 const LABEL_WIDTH: f32 = 150.;
 
 /// Binds the settings window's keys. Call once at startup.
@@ -104,6 +104,7 @@ enum Control {
     Accent,
     SizeMode,
     UpdateCheck,
+    DeletionLog,
     ClearRecents,
 }
 
@@ -118,7 +119,7 @@ const SIZE_MODES: [(SizeMode, &str); 2] = [
 ];
 
 pub struct Settings {
-    focus: [(Control, FocusHandle); 5],
+    focus: [(Control, FocusHandle); 6],
     terminal: Entity<TextField>,
     _terminal: Subscription,
     _appearance: Subscription,
@@ -153,6 +154,7 @@ impl Settings {
             (Control::Accent, handle(cx)),
             (Control::SizeMode, handle(cx)),
             (Control::UpdateCheck, handle(cx)),
+            (Control::DeletionLog, handle(cx)),
             (Control::ClearRecents, handle(cx)),
         ];
         window.focus(&focus[0].1, cx);
@@ -191,12 +193,13 @@ impl Settings {
         let prefs = prefs::get(cx);
         format!(
             "settings focus={focused} appearance={:?} accent={:?} size_mode={:?} terminal={} \
-             update_check={} recents={}",
+             update_check={} deletion_log={} recents={}",
             prefs.appearance,
             prefs.accent,
             prefs.size_mode,
             prefs.terminal,
             prefs.update_check,
+            prefs.deletion_log,
             prefs.recents.len()
         )
     }
@@ -230,6 +233,7 @@ fn change(control: Control, step: isize, cx: &mut App) {
             prefs::update(cx, |prefs| prefs.size_mode = mode);
         }
         Control::UpdateCheck => prefs::update(cx, |prefs| prefs.update_check ^= true),
+        Control::DeletionLog => prefs::update(cx, |prefs| prefs.deletion_log ^= true),
         Control::ClearRecents if step == 0 => prefs::update(cx, |prefs| prefs.recents.clear()),
         _ => {}
     }
@@ -276,6 +280,12 @@ impl Render for Settings {
             prefs.update_check,
             "Check once a day for a new release",
             focused(Control::UpdateCheck),
+            &palette,
+        );
+        let deletion_log = switch(
+            prefs.deletion_log,
+            "Keep a log of what Apply removes",
+            focused(Control::DeletionLog),
             &palette,
         );
         let clear = button(
@@ -362,6 +372,13 @@ impl Render for Settings {
                         "Updates",
                         control(Control::UpdateCheck, update_check).on_click(cx.listener(
                             |_, _: &ClickEvent, _, cx| change(Control::UpdateCheck, 0, cx),
+                        )),
+                        &palette,
+                    ))
+                    .child(row(
+                        "Deletion log",
+                        control(Control::DeletionLog, deletion_log).on_click(cx.listener(
+                            |_, _: &ClickEvent, _, cx| change(Control::DeletionLog, 0, cx),
                         )),
                         &palette,
                     ))

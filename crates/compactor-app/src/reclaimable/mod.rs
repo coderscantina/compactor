@@ -1,6 +1,6 @@
 //! Reclaimable folders in the scan window: the rules file, the tag on matched rows, the lens that
-//! lists every match by size (Cmd+L), the built-in rules view, and the strip that reports a
-//! broken rules file. Rules are matched by the scanner, see `docs/contracts/rules.md`.
+//! lists every match by size (Cmd+L), the largest files lens beside it (Cmd+Shift+L), the
+//! built-in rules view, and the strip that reports a broken rules file. Rules are matched by the scanner, see `docs/contracts/rules.md`.
 //!
 //! The rules file is `~/.config/compactor/rules.toml`, or the path in `COMPACTOR_RULES_FILE`. It
 //! is read at the start of every scan and rescan. A file that doesn't parse is reported in the
@@ -31,7 +31,13 @@ use crate::ui;
 
 actions!(
     compactor,
-    [MarkAllReclaimable, ShowBuiltinRules, OpenRulesFile]
+    [
+        MarkAllReclaimable,
+        ShowBuiltinRules,
+        OpenRulesFile,
+        LargestFiles,
+        CycleAgeFilter
+    ]
 );
 
 /// The key context of the lens, inside the columns context so the column keys move in it.
@@ -56,13 +62,19 @@ const EXAMPLE: &str = r#"# Compactor reclaimable rules. Each [[rule]] tags the f
 # [[rule]]
 # label = "Nuxt cache"
 # match = ".nuxt"
+
+# A [[disable]] entry switches off the built-in rule with the same match and sibling.
+
+# [[disable]]
+# match   = "vendor"
+# sibling = "composer.json"
 "#;
 
 /// Marks lens items into the basket, which implements it.
 pub trait LensMarker {
-    /// Adds the entry to the basket, set to delete permanently. The lens calls it only for
-    /// entries that aren't marked yet.
-    fn mark(&self, tree: &Tree, id: EntryId, cx: &mut App);
+    /// Adds the entry to the basket, set to delete permanently when `permanent`, as items of the
+    /// reclaimable lens are. The lens calls it only for entries that aren't marked yet.
+    fn mark(&self, tree: &Tree, id: EntryId, permanent: bool, cx: &mut App);
     /// Takes a marked item out of the basket.
     fn unmark(&self, path: &Path, cx: &mut App);
     /// Whether the basket holds `path`, as an item or inside one.
@@ -198,11 +210,30 @@ impl ScanWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.reclaimable.overlay, Some(Overlay::Lens(_))) {
+        self.toggle_lens_kind(lens::LensKind::Reclaimable, window, cx);
+    }
+
+    pub(crate) fn toggle_files(
+        &mut self,
+        _: &LargestFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_lens_kind(lens::LensKind::Files, window, cx);
+    }
+
+    /// Opens the lens of this kind, or closes it when it is open.
+    fn toggle_lens_kind(
+        &mut self,
+        kind: lens::LensKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(&self.reclaimable.overlay, Some(Overlay::Lens(lens)) if lens.kind == kind) {
             self.close_lens(window, cx);
             return;
         }
-        let lens = lens::Lens::new(cx);
+        let lens = lens::Lens::new(kind, cx);
         window.focus(&lens.focus, cx);
         self.reclaimable.overlay = Some(Overlay::Lens(lens));
         cx.notify();
@@ -354,16 +385,18 @@ mod tests {
         let path = dir.path().join("config/compactor/rules.toml");
         create_rules_file(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(RuleSet::load(&path).unwrap().rules().len(), 16);
+        let builtin = RuleSet::builtin().rules().len();
+        assert_eq!(RuleSet::load(&path).unwrap().rules().len(), builtin);
 
         let uncommented: String = text
             .lines()
             .filter_map(|line| line.strip_prefix("# "))
-            .filter(|line| line.starts_with("[[rule]]") || line.contains(" = "))
+            .filter(|line| line.starts_with("[[") || line.contains(" = "))
             .map(|line| format!("{line}\n"))
             .collect();
         let rules = RuleSet::new(Path::new("/Users/test"), Some(&uncommented)).unwrap();
-        assert_eq!(rules.rules().len(), 17);
+        assert_eq!(rules.rules().len(), builtin + 1);
+        assert_eq!(rules.rules().iter().filter(|rule| !rule.enabled).count(), 1);
 
         std::fs::write(&path, "kept").unwrap();
         create_rules_file(&path).unwrap();

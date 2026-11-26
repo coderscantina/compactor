@@ -18,7 +18,9 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::basket::{OpenTrash, TogglePermanent};
-use crate::reclaimable::{LENS, MarkAllReclaimable, OpenRulesFile, ShowBuiltinRules};
+use crate::reclaimable::{
+    CycleAgeFilter, LENS, LargestFiles, MarkAllReclaimable, OpenRulesFile, ShowBuiltinRules,
+};
 
 actions!(
     compactor,
@@ -54,6 +56,7 @@ actions!(
         Quit,
         OpenSettings,
         AboutCompactor,
+        ShowDeletionLog,
     ]
 );
 
@@ -355,6 +358,13 @@ pub const KEY_MAP: &[Binding] = &[
         hint: None,
     },
     Binding {
+        action: new::<LargestFiles>,
+        keys: &["cmd-shift-l"],
+        context: Some(WINDOW),
+        label: "Largest files",
+        hint: None,
+    },
+    Binding {
         action: new::<WidenColumn>,
         keys: &["cmd-shift-right"],
         context: Some(COLUMNS),
@@ -470,6 +480,13 @@ pub const KEY_MAP: &[Binding] = &[
         hint: None,
     },
     Binding {
+        action: new::<ShowDeletionLog>,
+        keys: &[],
+        context: None,
+        label: "Show deletion log",
+        hint: None,
+    },
+    Binding {
         action: new::<AboutCompactor>,
         keys: &[],
         context: None,
@@ -481,6 +498,13 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["cmd-a"],
         context: Some(LENS),
         label: "Mark everything in the lens",
+        hint: None,
+    },
+    Binding {
+        action: new::<CycleAgeFilter>,
+        keys: &["a"],
+        context: Some(LENS),
+        label: "Filter the largest files by age",
         hint: None,
     },
     Binding {

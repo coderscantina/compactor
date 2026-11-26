@@ -10,6 +10,7 @@ pub mod actions;
 pub mod basket;
 #[cfg(feature = "control")]
 pub mod control;
+pub mod deletion_log;
 pub mod format;
 pub mod fs_ops;
 pub mod fuzzy;
@@ -21,6 +22,7 @@ pub mod prefs;
 pub mod reclaimable;
 pub mod scan_window;
 pub mod settings;
+pub mod simulators;
 pub mod text_field;
 pub mod theme;
 pub mod ui;
@@ -34,8 +36,8 @@ use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions};
 use gpui_component::Root;
 
 use actions::{
-    AboutCompactor, ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowPicker,
-    ToggleSizeMode,
+    AboutCompactor, ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowDeletionLog,
+    ShowPicker, ToggleSizeMode,
 };
 use scan_window::ScanWindow;
 
@@ -64,6 +66,7 @@ pub fn run(folders: Vec<PathBuf>) {
             cx.on_action(|_: &ShowPicker, cx| picker::show(cx));
             cx.on_action(|_: &OpenSettings, cx| settings::show(cx));
             cx.on_action(|_: &AboutCompactor, cx| about::show(cx));
+            cx.on_action(|_: &ShowDeletionLog, _| deletion_log::reveal());
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

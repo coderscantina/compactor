@@ -14,12 +14,15 @@ Revision 1, agreed with Mike on 2026-11-25. Nothing described here is built or m
 - **Scan windows**: one window per scan, several at once. Each has its own basket.
 - **Columns**: Miller columns sorted by size, largest first, with a proportional bar per row. Size is the only sort order. See [0005](decisions/0005-columns-picker-and-windows.md).
 - **Streaming scan**: rows appear and grow while the scan runs. Scans are fresh every time and held in memory. See [0001](decisions/0001-macos-only-fresh-scan-in-memory.md).
-- **Sizes**: space on disk by default, one key toggles every number to logical size. Hard links count once. See the [scan model](contracts/scan-model.md).
-- **Hidden space**: the volume header shows used, free and purgeable. The root column has a row for space the scan could not account for.
+- **Sizes**: space on disk by default, one key toggles every number to logical size. Hard links and full APFS clones count once. See the [scan model](contracts/scan-model.md) and [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md).
+- **Hidden space**: the volume header shows used, free and purgeable. The root column has a row for space the scan could not account for, which counts the volume's local snapshots.
 - **Permissions**: the scan reads what it can and marks blocked folders with a lock. A hint offers Full Disk Access and, for folders that still can't be read, the root helper. See [0003](decisions/0003-permissions-and-root-helper.md).
 - **Rescan**: the selected subtree, folder or item can be rescanned by hand, and so can the whole window.
-- **Basket**: Space marks an item. An always visible panel on the right lists the marked items. It previews the change (what is removed, where it goes, how much is freed) and has an Apply button. Closing a window with an unapplied basket shows a notice. See [0004](decisions/0004-staging-basket-with-preview-and-apply.md).
-- **Reclaimable hints**: recognised folders (`node_modules`, Rust `target`, Xcode DerivedData, package caches and the like) get a tag. A flat lens lists every match by size with the total. Rules are built in and can be extended in a TOML file. See [rules](contracts/rules.md).
+- **Basket**: Space marks an item. An always visible panel on the right lists the marked items. It previews the change (what is removed, where it goes, how much is freed, what changed in the last 7 days, what shares blocks with files outside the basket) and has an Apply button. The result shows the free space measured before and after. Closing a window with an unapplied basket shows a notice. See [0004](decisions/0004-staging-basket-with-preview-and-apply.md).
+- **Deletion log**: off by default. When on, every Apply writes a line per item to `deletions.log` beside the preferences, at most 2 MB.
+- **Reclaimable hints**: recognised folders (`node_modules`, Rust `target`, Xcode DerivedData, package caches, folders tagged with `CACHEDIR.TAG` and the like) get a tag. A flat lens lists every match by size with the total and when each last changed. Rules are built in, can be extended in a TOML file and switched off there. See [rules](contracts/rules.md).
+- **Largest files**: a second lens lists the 1,000 largest files outside reclaimable folders, with their age and a filter for old ones.
+- **Simulators**: the UUID folders of the iOS simulators show their device's name and OS.
 - **Finding**: a filter on the current column, go to path, and a fuzzy find across the whole scan.
 - **Actions**: reveal in Finder, open in terminal, Quick Look, copy path, copy a text summary of the current column.
 - **Command palette**: lists every action with its shortcut.
@@ -28,7 +31,7 @@ Revision 1, agreed with Mike on 2026-11-25. Nothing described here is built or m
 
 ### Out of scope for the first release
 
-Treemap or sunburst views, saved scans and diffs between scans, live updates from FSEvents, listing or deleting Time Machine snapshots, duplicate detection, large or old file reports, app uninstalling, a TUI or headless output, Linux and Windows, an in-app updater, telemetry and crash reporting, languages other than English.
+Treemap or sunburst views, saved scans and diffs between scans, live updates from FSEvents, listing or deleting Time Machine snapshots, duplicate detection, app uninstalling, a TUI or headless output, Linux and Windows, an in-app updater, telemetry and crash reporting, languages other than English.
 
 ## Architecture
 

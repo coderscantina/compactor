@@ -75,13 +75,18 @@ pub fn attach(scan_window: &Entity<ScanWindow>, window: &mut Window, cx: &mut Ap
     window.on_window_should_close(cx, may_close);
 }
 
-/// The lens marks into the panel. Its items default to a permanent delete.
+/// The lenses mark into the panel. Items of the reclaimable lens default to a permanent delete.
 struct LensMarks(WeakEntity<BasketPanel>);
 
 impl LensMarker for LensMarks {
-    fn mark(&self, tree: &Tree, id: EntryId, cx: &mut App) {
+    fn mark(&self, tree: &Tree, id: EntryId, permanent: bool, cx: &mut App) {
+        let origin = if permanent {
+            MarkOrigin::Lens
+        } else {
+            MarkOrigin::User
+        };
         if let Some(panel) = self.0.upgrade() {
-            panel.update(cx, |panel, cx| panel.mark(tree, id, MarkOrigin::Lens, cx));
+            panel.update(cx, |panel, cx| panel.mark(tree, id, origin, cx));
         }
     }
 

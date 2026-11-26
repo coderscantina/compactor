@@ -57,6 +57,24 @@ pub fn duration(elapsed: Duration) -> String {
     }
 }
 
+/// How long ago `time` was, relative to `now`, in the largest whole unit: `today`, `yesterday`,
+/// `5 days ago`, `3 weeks ago`, `4 months ago`, `2 years ago`. A time after `now` is `today`.
+pub fn age(time: SystemTime, now: SystemTime) -> String {
+    const DAY: u64 = 86_400;
+    let days = now
+        .duration_since(time)
+        .map_or(0, |since| since.as_secs() / DAY);
+    let (n, unit) = match days {
+        0 => return "today".into(),
+        1 => return "yesterday".into(),
+        2..14 => (days, "day"),
+        14..60 => (days / 7, "week"),
+        60..730 => (days / 30, "month"),
+        _ => (days / 365, "year"),
+    };
+    format!("{n} {unit}s ago")
+}
+
 /// A local date and time such as `25 Nov 2026, 14:03`.
 pub fn date(time: SystemTime) -> String {
     let seconds = match time.duration_since(UNIX_EPOCH) {
@@ -110,6 +128,21 @@ mod tests {
         assert_eq!(count(1_001_010), "1,001,010");
         assert_eq!(items(1), "1 item");
         assert_eq!(items(12_345), "12,345 items");
+    }
+
+    #[test]
+    fn ages_use_the_largest_whole_unit() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000 * 86_400);
+        let ago = |days: u64| age(now - Duration::from_secs(days * 86_400), now);
+        assert_eq!(ago(0), "today");
+        assert_eq!(ago(1), "yesterday");
+        assert_eq!(ago(13), "13 days ago");
+        assert_eq!(ago(14), "2 weeks ago");
+        assert_eq!(ago(59), "8 weeks ago");
+        assert_eq!(ago(60), "2 months ago");
+        assert_eq!(ago(729), "24 months ago");
+        assert_eq!(ago(730), "2 years ago");
+        assert_eq!(age(now + Duration::from_secs(60), now), "today");
     }
 
     #[test]

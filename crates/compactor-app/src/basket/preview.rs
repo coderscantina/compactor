@@ -1,15 +1,23 @@
 //! The preview dialog: every item with its destination and the space it frees, the switch to a
 //! permanent delete, the second confirm, progress while it applies and the result.
 //!
+//! Before Apply it warns about items changed in the last 7 days and about files that share their
+//! blocks with files outside the basket, as hard links or clones, which frees less. The result
+//! shows the free space of the volume as measured before and after, and the deletion log gets
+//! a line per item when the user switched it on.
+//!
 //! Keys while it is open: Enter goes ahead, Esc steps back (cancel, back from the confirm, stop
 //! a running apply, close the result), P switches the whole basket to a permanent delete, and in
 //! the result T opens the Trash and E deletes what this apply moved there.
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use compactor_scan::{EntryId, Sizes, Volume};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
@@ -25,6 +33,7 @@ use super::parts::{self, Tone};
 use super::{Cancel, Confirm, DIALOG, Dialogue, EmptyTrash, OpenTrash, TogglePermanent};
 #[cfg(feature = "control")]
 use crate::control;
+use crate::deletion_log::{self, Action, Line};
 use crate::fs_ops::{self, Access};
 use crate::scan_window::ScanWindow;
 use crate::theme::{self, BASKET_ROW_HEIGHT, Palette, TEXT_SM};
@@ -40,6 +49,13 @@ fn destination(chosen: Destination, access: Access) -> Destination {
 
 /// The dialog's own size for titles.
 const TITLE_SIZE: gpui::Pixels = px(17.);
+/// Items changed more recently than this get a warning.
+const RECENT: Duration = Duration::from_secs(7 * 86_400);
+
+/// The free space of the volume `root` is on, or `None` when it can't be read.
+fn free_space(root: &Path) -> Option<u64> {
+    Volume::of(root).ok().map(|volume| volume.free)
+}
 
 pub struct Preview {
     panel: Entity<BasketPanel>,
@@ -47,6 +63,11 @@ pub struct Preview {
     /// Whether the user can remove each item, read when the preview opened.
     access: HashMap<PathBuf, Access>,
     helper: Option<Helper>,
+    /// Files inside the items whose blocks a path outside the basket keeps, read when the
+    /// preview opened.
+    shared: usize,
+    /// When items changed in the last 7 days last changed.
+    recent: HashMap<PathBuf, SystemTime>,
     stage: Stage,
     focus: FocusHandle,
     _apply: Option<Task<()>>,
@@ -66,6 +87,8 @@ struct Applying {
     outcomes: Vec<Option<Outcome>>,
     cancel: Arc<AtomicBool>,
     done: usize,
+    /// The free space before and after, set by the apply thread before it ends.
+    free: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 /// What the preview shows before Apply, in the window's size mode.
@@ -98,10 +121,12 @@ struct Report {
     /// Why nothing was tried.
     refused: Option<String>,
     /// Where the trashed items went, with their sizes, for deleting them from the Trash.
-    in_trash: Vec<(PathBuf, u64)>,
+    in_trash: Vec<(PathBuf, Sizes)>,
     /// Asking before deleting them from the Trash.
     confirm_empty: bool,
     emptying: bool,
+    /// The volume's free space before Apply and now.
+    free: Option<(u64, u64)>,
 }
 
 impl Preview {
@@ -110,18 +135,34 @@ impl Preview {
         scan_window: WeakEntity<ScanWindow>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let access = panel
-            .read(cx)
-            .basket()
-            .items()
+        let items = panel.read(cx).basket().items();
+        let access = items
             .iter()
             .map(|item| (item.path.clone(), fs_ops::access(&item.path)))
             .collect();
+        let (shared, recent) = match scan_window.upgrade() {
+            Some(window) => {
+                let tree = window.read(cx).scan().read();
+                let ids: Vec<EntryId> = items.iter().filter_map(|item| item.id).collect();
+                let cutoff = SystemTime::now().checked_sub(RECENT);
+                let recent = items
+                    .iter()
+                    .filter_map(|item| {
+                        let modified = tree.entry(item.id?)?.modified()?;
+                        (Some(modified) > cutoff).then(|| (item.path.clone(), modified))
+                    })
+                    .collect();
+                (tree.shared_outside(&ids), recent)
+            }
+            None => (0, HashMap::new()),
+        };
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         Preview {
             panel,
             scan_window,
             access,
+            shared,
+            recent,
             helper: super::helper(cx),
             stage: Stage::Review,
             focus: cx.focus_handle(),
@@ -249,21 +290,38 @@ impl Preview {
         report.confirm_empty = false;
         report.emptying = true;
         let items = report.in_trash.clone();
+        let root = self.panel.read(cx).root().to_path_buf();
         let deleting = cx.background_spawn(async move {
-            items
+            let results = items
                 .into_iter()
                 .map(|(location, size)| {
                     let result = fs_ops::delete_from_trash(&location);
                     (location, size, result)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (results, free_space(&root))
         });
         self._apply = Some(cx.spawn(async move |this, cx| {
-            let results = deleting.await;
+            let (results, free) = deleting.await;
             let _ = this.update(cx, |this, cx| {
+                let logged: Vec<Line<'_>> = results
+                    .iter()
+                    .filter(|(_, _, result)| result.is_ok())
+                    .map(|(location, sizes, _)| Line {
+                        action: Action::EmptiedFromTrash,
+                        size: sizes.disk,
+                        path: location,
+                    })
+                    .collect();
+                deletion_log::record(&logged, cx);
+                let mode = this.panel.read(cx).size_mode();
                 if let Stage::Result(report) = &mut this.stage {
                     report.emptying = false;
-                    for (location, size, result) in results {
+                    if let (Some((before, _)), Some(now)) = (report.free, free) {
+                        report.free = Some((before, now));
+                    }
+                    for (location, sizes, result) in results {
+                        let size = sizes.get(mode);
                         match result {
                             Ok(()) => {
                                 report.in_trash.retain(|(path, _)| *path != location);
@@ -302,16 +360,23 @@ impl Preview {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
+        let free = Arc::new(Mutex::new(None));
         let (sender, receiver) = async_channel::unbounded();
         let spawned = {
             let jobs = jobs.clone();
             let cancel = Arc::clone(&cancel);
+            let free = Arc::clone(&free);
             std::thread::Builder::new()
                 .name("compactor-apply".into())
                 .spawn(move || {
+                    let before = free_space(&root);
                     apply::run(&root, &jobs, helper.as_ref(), &cancel, |index, outcome| {
                         let _ = sender.send_blocking((index, outcome));
                     });
+                    let measured = before.zip(free_space(&root));
+                    *free
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = measured;
                 })
         };
         if let Err(error) = spawned {
@@ -327,6 +392,7 @@ impl Preview {
             skipped,
             cancel,
             done: 0,
+            free,
         });
         self._apply = Some(cx.spawn(async move |this, cx| {
             while let Ok((index, outcome)) = receiver.recv().await {
@@ -363,7 +429,32 @@ impl Preview {
             });
         }
         let mode = self.panel.read(cx).size_mode();
-        let mut report = Report::default();
+        let mut report = Report {
+            free: *applying
+                .free
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ..Report::default()
+        };
+        let logged: Vec<Line<'_>> = applying
+            .jobs
+            .iter()
+            .zip(&applying.outcomes)
+            .filter_map(|(job, outcome)| {
+                let action = match outcome.as_ref()? {
+                    Outcome::Trashed(_) => Action::Trashed,
+                    Outcome::Deleted => Action::Deleted,
+                    Outcome::Failed { .. } => Action::Failed,
+                    Outcome::Unauthorized | Outcome::Cancelled => return None,
+                };
+                Some(Line {
+                    action,
+                    size: job.sizes.disk,
+                    path: &job.path,
+                })
+            })
+            .collect();
+        deletion_log::record(&logged, cx);
         self.panel.update(cx, |panel, cx| {
             for (job, outcome) in applying.jobs.iter().zip(&applying.outcomes) {
                 let size = job.sizes.get(mode);
@@ -371,7 +462,7 @@ impl Preview {
                 match outcome {
                     Some(Outcome::Trashed(location)) => {
                         add(&mut report.trashed, size);
-                        report.in_trash.push((location.clone(), size));
+                        report.in_trash.push((location.clone(), job.sizes));
                     }
                     Some(Outcome::Deleted) => add(&mut report.deleted, size),
                     Some(Outcome::Failed { reason, .. }) => {
@@ -408,7 +499,14 @@ impl Preview {
         range
             .filter_map(|index| {
                 let item = basket.items().get(index)?;
-                let (name, folder) = parts::name_and_folder(&item.path, panel.root());
+                let (name, mut folder) = parts::name_and_folder(&item.path, panel.root());
+                if let Some(modified) = self.recent.get(&item.path) {
+                    folder = format!(
+                        "{folder} · changed {}",
+                        format::age(*modified, SystemTime::now())
+                    )
+                    .into();
+                }
                 let access = self.access(&item.path);
                 let (destination, muted) = match access {
                     Access::NeedsHelper(_) if !self.removable(access) => ("Needs the helper", true),
@@ -523,6 +621,33 @@ impl Preview {
                         palette,
                     )),
             );
+        let note = |text: String| {
+            div()
+                .text_size(TEXT_SM)
+                .text_color(palette.muted)
+                .child(text)
+        };
+        if !self.recent.is_empty() {
+            stage = stage.child(note(format!(
+                "{} changed in the last 7 days.",
+                format::items(self.recent.len() as u64)
+            )));
+        }
+        match self.shared {
+            0 => {}
+            1 => {
+                stage = stage.child(note(
+                    "1 file shares its blocks with a file outside the basket, as a link or clone, so Apply may free less."
+                        .into(),
+                ))
+            }
+            n => {
+                stage = stage.child(note(format!(
+                    "{} files share their blocks with files outside the basket, as links or clones, so Apply may free less.",
+                    format::count(n as u64)
+                )))
+            }
+        }
         if figures.helper_count > 0 {
             stage = stage.child(
                 div()
@@ -701,6 +826,13 @@ impl Preview {
                     palette,
                 ));
         }
+        if let Some((before, now)) = report.free {
+            let label = match now.checked_sub(before).filter(|gained| *gained > 0) {
+                Some(gained) => format!("Free space now, up {}", format::size(gained)),
+                None => "Free space now".to_string(),
+            };
+            figures = figures.child(parts::figure_line(label, format::size(now), palette));
+        }
         let mut stage = div()
             .flex()
             .flex_col()
@@ -789,7 +921,12 @@ impl Preview {
 
     /// Asks before deleting from the Trash what this apply moved there.
     fn confirm_empty(&self, report: &Report, cx: &mut Context<Self>, palette: &Palette) -> Div {
-        let size: u64 = report.in_trash.iter().map(|(_, size)| size).sum();
+        let mode = self.panel.read(cx).size_mode();
+        let size: u64 = report
+            .in_trash
+            .iter()
+            .map(|(_, sizes)| sizes.get(mode))
+            .sum();
         div()
             .flex()
             .flex_col()

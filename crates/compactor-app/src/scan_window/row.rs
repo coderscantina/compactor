@@ -26,6 +26,9 @@ pub struct Decoration {
     pub covered: bool,
     /// Badges after the name, such as a reclaimable rule's name.
     pub tags: Vec<Tag>,
+    /// A quiet note after the badges that names what the entry's own name doesn't, such as a
+    /// simulator's device for its UUID folder. Unlike a state's note, the name gives way to it.
+    pub note: Option<SharedString>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +94,7 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
         match row.state {
             State::Blocked => (Some("lock"), Some("No access")),
             State::Linked => (Some("link"), Some("Linked")),
+            State::Cloned => (Some("link"), Some("Cloned")),
             State::OtherVolume => (Some("volume"), Some("Other volume")),
             State::Ok => (None, None),
         }
@@ -102,10 +106,11 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
             .render(palette)
             .map(IntoElement::into_any_element),
     };
-    let sized = matches!(row.state, State::Ok | State::Linked);
+    let shared = matches!(row.state, State::Linked | State::Cloned);
+    let sized = row.state == State::Ok || shared;
     let size = if sized {
         let size = ui::row_size(format::size(row.size), row.selected && row.focused, palette);
-        if row.busy || row.synthetic || row.state == State::Linked {
+        if row.busy || row.synthetic || shared {
             size.text_color(muted)
         } else {
             size
@@ -159,6 +164,16 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
                     .into_iter()
                     .map(|tag| ui::badge(tag.label, palette)),
             )
+            .children(row.decoration.note.map(|text| {
+                // Shrinks at a quarter of the name's rate, so the name gives way first.
+                div()
+                    .flex_shrink(0.25)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme::TEXT_SM)
+                    .text_color(muted)
+                    .child(text)
+            }))
             .children(note.map(|text| ui::note(None, text, muted)))
             .child(div().flex_1().min_w_0())
             .child(

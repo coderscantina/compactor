@@ -1,9 +1,13 @@
-//! The reclaimable lens: every match of the scan in one flat list by size, the total on top.
-//! Enter shows the selected item in the columns, Space marks or unmarks it for the basket, Cmd+A
-//! marks every row, Esc closes. Lens items go to the basket set to delete for good.
+//! The lenses: flat lists over the whole scan by size, the total on top. The reclaimable lens
+//! (Cmd+L) lists every match, the largest files lens (Cmd+Shift+L) the largest files outside
+//! the matches. Both show when each row last changed.
+//!
+//! Enter shows the selected item in the columns, Space marks or unmarks it for the basket, Esc
+//! closes. In the reclaimable lens Cmd+A marks every row and items go to the basket set to delete
+//! for good; in the files lens A cycles the age filter and items go to the Trash like any mark.
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use compactor_scan::{EntryId, SizeMode, Tree};
 use gpui::{
@@ -12,7 +16,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
-use super::{LENS, MarkAllReclaimable, Overlay, key_hint, tilde};
+use super::{CycleAgeFilter, LENS, MarkAllReclaimable, Overlay, key_hint, tilde};
 use crate::actions::{COLUMNS, MoveDown, MoveUp, OpenFolder, ToggleMark};
 use crate::format;
 use crate::material;
@@ -24,9 +28,65 @@ use crate::ui;
 const RESORT_INTERVAL: Duration = Duration::from_millis(500);
 /// The width of the label at the start of a row.
 const LABEL_WIDTH: gpui::Pixels = px(148.);
+/// The width of the age before the size.
+const AGE_WIDTH: gpui::Pixels = px(92.);
+/// How many files the files lens keeps.
+const FILES: usize = 1_000;
+const DAY: Duration = Duration::from_secs(86_400);
+
+/// Which list a lens shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LensKind {
+    Reclaimable,
+    Files,
+}
+
+/// The files lens's filter on when a file last changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum AgeFilter {
+    #[default]
+    Any,
+    Month,
+    Quarter,
+    Year,
+}
+
+impl AgeFilter {
+    fn next(self) -> AgeFilter {
+        match self {
+            AgeFilter::Any => AgeFilter::Month,
+            AgeFilter::Month => AgeFilter::Quarter,
+            AgeFilter::Quarter => AgeFilter::Year,
+            AgeFilter::Year => AgeFilter::Any,
+        }
+    }
+
+    /// The minimum age a file needs to pass.
+    fn min_age(self) -> Option<Duration> {
+        match self {
+            AgeFilter::Any => None,
+            AgeFilter::Month => Some(DAY * 30),
+            AgeFilter::Quarter => Some(DAY * 90),
+            AgeFilter::Year => Some(DAY * 365),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            AgeFilter::Any => "any age",
+            AgeFilter::Month => "older than 30 days",
+            AgeFilter::Quarter => "older than 90 days",
+            AgeFilter::Year => "older than a year",
+        }
+    }
+}
 
 pub(super) struct Lens {
     pub(super) focus: FocusHandle,
+    pub(super) kind: LensKind,
+    age: AgeFilter,
+    /// The last sort ran while a scan did, so one more is due once it ends.
+    sorted_scanning: bool,
     /// The matches, largest first, as of the last sort.
     rows: Vec<EntryId>,
     /// The sum of the rows' sizes.
@@ -37,9 +97,12 @@ pub(super) struct Lens {
 }
 
 impl Lens {
-    pub(super) fn new(cx: &mut Context<ScanWindow>) -> Lens {
+    pub(super) fn new(kind: LensKind, cx: &mut Context<ScanWindow>) -> Lens {
         Lens {
             focus: cx.focus_handle(),
+            kind,
+            age: AgeFilter::Any,
+            sorted_scanning: false,
             rows: Vec::new(),
             total: 0,
             selected: None,
@@ -48,22 +111,47 @@ impl Lens {
         }
     }
 
-    /// Reads the matches from the tree. While a scan runs they are sorted again at most twice
-    /// a second, and entries removed meanwhile drop out.
+    /// Reads the rows from the tree. While a scan runs they are read again at most twice a
+    /// second, and entries removed meanwhile drop out. The matches are few and read on every
+    /// frame once the scan is done; the files take a pass over the whole tree, so they are read
+    /// again only when the scan, the mode or the filter changed.
     fn refresh(&mut self, tree: &Tree, mode: SizeMode, scanning: bool) {
         let due = self.sorted.is_none_or(|(at, sorted_mode)| {
-            !scanning || sorted_mode != mode || at.elapsed() >= RESORT_INTERVAL
+            let idle = match self.kind {
+                LensKind::Reclaimable => !scanning,
+                LensKind::Files => !scanning && self.sorted_scanning,
+            };
+            idle || sorted_mode != mode || scanning && at.elapsed() >= RESORT_INTERVAL
         });
         if due {
-            self.rows = tree.reclaimable().collect();
-            self.rows.sort_by(|a, b| {
-                let (a, b) = (tree.entry(*a), tree.entry(*b));
-                let size = |e: &Option<compactor_scan::Entry<'_>>| e.map_or(0, |e| e.size(mode));
-                size(&b)
-                    .cmp(&size(&a))
-                    .then_with(|| a.map(|e| e.name()).cmp(&b.map(|e| e.name())))
-            });
+            self.rows = match self.kind {
+                LensKind::Reclaimable => {
+                    let mut rows: Vec<EntryId> = tree.reclaimable().collect();
+                    rows.sort_by(|a, b| {
+                        let (a, b) = (tree.entry(*a), tree.entry(*b));
+                        let size =
+                            |e: &Option<compactor_scan::Entry<'_>>| e.map_or(0, |e| e.size(mode));
+                        size(&b)
+                            .cmp(&size(&a))
+                            .then_with(|| a.map(|e| e.name()).cmp(&b.map(|e| e.name())))
+                    });
+                    rows
+                }
+                LensKind::Files => tree.largest_files(FILES, mode),
+            };
+            if let Some(cutoff) = self
+                .age
+                .min_age()
+                .and_then(|age| SystemTime::now().checked_sub(age))
+            {
+                self.rows.retain(|id| {
+                    tree.entry(*id)
+                        .and_then(|entry| entry.modified())
+                        .is_some_and(|modified| modified <= cutoff)
+                });
+            }
             self.sorted = Some((Instant::now(), mode));
+            self.sorted_scanning = scanning;
         } else {
             self.rows.retain(|id| tree.entry(*id).is_some());
         }
@@ -139,25 +227,29 @@ impl ScanWindow {
         else {
             return;
         };
+        let permanent = self
+            .lens()
+            .is_some_and(|lens| lens.kind == LensKind::Reclaimable);
         let tree = self.scan().read();
         if let Some(path) = tree.path(id) {
             if marker.is_marked(&path, cx) {
                 marker.unmark(&path, cx);
             } else {
-                marker.mark(&tree, id, cx);
+                marker.mark(&tree, id, permanent, cx);
             }
         }
         drop(tree);
         cx.notify();
     }
 
-    /// Cmd+A marks every row that isn't marked yet.
+    /// Cmd+A marks every row of the reclaimable lens that isn't marked yet.
     fn lens_mark_all(&mut self, _: &MarkAllReclaimable, _: &mut Window, cx: &mut Context<Self>) {
         let Some(marker) = self.reclaimable.marker.clone() else {
             return;
         };
         let rows = self
             .lens()
+            .filter(|lens| lens.kind == LensKind::Reclaimable)
             .map(|lens| lens.rows.clone())
             .unwrap_or_default();
         let tree = self.scan().read();
@@ -165,11 +257,21 @@ impl ScanWindow {
             if let Some(path) = tree.path(id)
                 && !marker.is_marked(&path, cx)
             {
-                marker.mark(&tree, id, cx);
+                marker.mark(&tree, id, true, cx);
             }
         }
         drop(tree);
         cx.notify();
+    }
+
+    /// A steps the files lens to the next age filter.
+    fn lens_cycle_age(&mut self, _: &CycleAgeFilter, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(lens) = self.lens().filter(|lens| lens.kind == LensKind::Files) {
+            lens.age = lens.age.next();
+            lens.sorted = None;
+            lens.selected = None;
+            cx.notify();
+        }
     }
 
     fn lens_click(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,7 +296,9 @@ pub(super) fn render(
         return div().into_any_element();
     };
     lens.refresh(&this.scan().read(), mode, scanning);
-    let (count, total, focus, list) = (
+    let (kind, age, count, total, focus, list) = (
+        lens.kind,
+        lens.age,
         lens.rows.len(),
         lens.total,
         lens.focus.clone(),
@@ -204,9 +308,41 @@ pub(super) fn render(
     let can_mark = this.reclaimable.marker.is_some();
     let entity = cx.entity();
 
-    let folders = match count {
-        1 => "1 folder".to_string(),
-        n => format!("{} folders", format::count(n as u64)),
+    let noun = match kind {
+        LensKind::Reclaimable => "folder",
+        LensKind::Files => "file",
+    };
+    let mut found = match count {
+        1 => format!("1 {noun}"),
+        n => format!("{} {noun}s", format::count(n as u64)),
+    };
+    if age != AgeFilter::Any {
+        found = format!("{found} {}", age.label());
+    }
+    let title = match kind {
+        LensKind::Reclaimable => "Reclaimable",
+        LensKind::Files => "Largest files",
+    };
+    let hints = match kind {
+        LensKind::Reclaimable => vec![
+            key_hint("↵", "Show in columns", true, palette),
+            key_hint("Space", "Mark", can_mark, palette),
+            key_hint("⌘A", "Mark all", can_mark, palette),
+            key_hint("esc", "Close", true, palette),
+        ],
+        LensKind::Files => vec![
+            key_hint("↵", "Show in columns", true, palette),
+            key_hint("Space", "Mark", can_mark, palette),
+            key_hint("A", "Age", true, palette),
+            key_hint("esc", "Close", true, palette),
+        ],
+    };
+    let empty = match (kind, age, scanning) {
+        (LensKind::Reclaimable, _, true) => "No reclaimable folders found so far".to_string(),
+        (LensKind::Reclaimable, _, false) => "No reclaimable folders in this scan".to_string(),
+        (LensKind::Files, AgeFilter::Any, true) => "No files found so far".to_string(),
+        (LensKind::Files, AgeFilter::Any, false) => "No files in this scan".to_string(),
+        (LensKind::Files, age, _) => format!("No large files {}", age.label()),
     };
     let header = div()
         .flex_none()
@@ -225,7 +361,7 @@ pub(super) fn render(
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.strong)
-                        .child("Reclaimable"),
+                        .child(title),
                 )
                 .child(
                     div()
@@ -235,9 +371,9 @@ pub(super) fn render(
                         .text_size(TEXT_SM)
                         .text_color(palette.muted)
                         .child(if scanning {
-                            format!("{folders} so far")
+                            format!("{found} so far")
                         } else {
-                            folders
+                            found
                         }),
                 )
                 .child(
@@ -269,15 +405,7 @@ pub(super) fn render(
                 .gap_x(px(16.))
                 .text_size(TEXT_SM)
                 .text_color(palette.muted)
-                .children(
-                    [
-                        key_hint("↵", "Show in columns", true, palette),
-                        key_hint("Space", "Mark", can_mark, palette),
-                        key_hint("⌘A", "Mark all", can_mark, palette),
-                        key_hint("esc", "Close", true, palette),
-                    ]
-                    .map(|hint| hint.h(px(24.))),
-                ),
+                .children(hints.into_iter().map(|hint| hint.h(px(24.)))),
         );
 
     let body = if count == 0 {
@@ -287,11 +415,7 @@ pub(super) fn render(
             .items_center()
             .justify_center()
             .text_color(palette.muted)
-            .child(if scanning {
-                "No reclaimable folders found so far"
-            } else {
-                "No reclaimable folders in this scan"
-            })
+            .child(empty)
             .into_any_element()
     } else {
         uniform_list("lens", count, move |range, window, cx| {
@@ -320,6 +444,7 @@ pub(super) fn render(
                 .on_action(cx.listener(ScanWindow::lens_go))
                 .on_action(cx.listener(ScanWindow::lens_mark))
                 .on_action(cx.listener(ScanWindow::lens_mark_all))
+                .on_action(cx.listener(ScanWindow::lens_cycle_age))
                 .child(header)
                 .child(body),
         )
@@ -342,6 +467,7 @@ fn rows(
     let focused = lens.focus.is_focused(window);
     let marker = this.reclaimable.marker.as_deref();
     let tree = this.scan().read();
+    let now = SystemTime::now();
     range
         .map(|index| {
             let id = lens.rows[index];
@@ -352,7 +478,11 @@ fn rows(
             let parent = path.parent().map_or_else(String::new, tilde);
             let size = entry.size(mode);
             let row = Row {
-                label: entry.rule_label().unwrap_or_default().to_owned(),
+                label: (lens.kind == LensKind::Reclaimable)
+                    .then(|| entry.rule_label().unwrap_or_default().to_owned()),
+                age: entry
+                    .modified()
+                    .map_or_else(String::new, |modified| format::age(modified, now)),
                 name: entry.name().to_string_lossy().into_owned(),
                 folder: entry.kind() == compactor_scan::Kind::Directory,
                 parent,
@@ -377,7 +507,10 @@ fn rows(
 }
 
 struct Row {
-    label: String,
+    /// The rule's label, in the reclaimable lens.
+    label: Option<String>,
+    /// When the entry last changed, for a folder anything below it.
+    age: String,
     name: String,
     folder: bool,
     parent: String,
@@ -390,9 +523,9 @@ struct Row {
 }
 
 impl Row {
-    /// One line as a column row: mark gutter, label, icon, name, parent path and size, with the share
-    /// of the lens total as a rule along the bottom edge. In a tight row the path gives way
-    /// first, then the name.
+    /// One line as a column row: mark gutter, label, icon, name, parent path, age and size, with
+    /// the share of the lens total as a rule along the bottom edge. In a tight row the path gives
+    /// way first, then the name.
     fn render(self, index: usize, palette: &Palette) -> gpui::Stateful<Div> {
         let muted: Hsla = palette.muted.into();
         let background = match (self.selected, self.focused) {
@@ -423,15 +556,17 @@ impl Row {
                             gutter.child(div().size(px(6.)).rounded_full().bg(palette.accent.fill))
                         },
                     ))
-                    .child(
-                        div()
-                            .w(LABEL_WIDTH)
-                            .flex_none()
-                            .truncate()
-                            .text_size(TEXT_SM)
-                            .text_color(muted)
-                            .child(self.label),
-                    )
+                    .when_some(self.label, |row, label| {
+                        row.child(
+                            div()
+                                .w(LABEL_WIDTH)
+                                .flex_none()
+                                .truncate()
+                                .text_size(TEXT_SM)
+                                .text_color(muted)
+                                .child(label),
+                        )
+                    })
                     .children(material::entry(&self.name, self.folder).render(palette))
                     .child(
                         div()
@@ -456,11 +591,27 @@ impl Row {
                             .text_color(muted)
                             .child(self.parent),
                     )
-                    .child(ui::row_size(
-                        format::size(self.size),
-                        self.selected && self.focused,
-                        palette,
-                    ))
+                    .child(
+                        div()
+                            .w(AGE_WIDTH)
+                            .flex_none()
+                            .truncate()
+                            .text_size(TEXT_SM)
+                            .text_color(muted)
+                            .child(self.age),
+                    )
+                    .child(
+                        div()
+                            .w(theme::SIZE_CELL_WIDTH)
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .child(ui::row_size(
+                                format::size(self.size),
+                                self.selected && self.focused,
+                                palette,
+                            )),
+                    )
                     .child(
                         div()
                             .absolute()

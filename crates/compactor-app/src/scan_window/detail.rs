@@ -1,6 +1,7 @@
 //! The left of the bottom strip: what no row and no header shows, the selection's item count and
 //! modified date, of the lens's row while the lens is open. The date is read on demand for the
-//! selection only, off the main thread.
+//! selection only, off the main thread. On "Not accounted for" the strip counts the volume's
+//! local snapshots, read once per window with `tmutil listlocalsnapshots`.
 
 use compactor_scan::{EntryId, Kind, State, Tree};
 use gpui::{AppContext, Context, Div, ParentElement, SharedString, Styled, Task, div};
@@ -16,18 +17,27 @@ pub(super) struct Detail {
     id: Option<EntryId>,
     modified: Option<SharedString>,
     read: Option<Task<()>>,
+    /// The count of the volume's local snapshots, once `tmutil` answered.
+    snapshots: Option<usize>,
+    counting: Option<Task<()>>,
 }
 
-/// Starts reading the selection's modified date when the selection changed.
+/// Starts reading the selection's modified date when the selection changed, and the snapshot
+/// count the first time "Not accounted for" is selected.
 pub(super) fn request(this: &mut ScanWindow, cx: &mut Context<ScanWindow>) {
+    if this.detail.counting.is_none()
+        && !this.lens_open()
+        && this.selected() == Some(Row::NotAccountedFor)
+    {
+        count_snapshots(this, cx);
+    }
     let selected = this.acting_entry();
     if this.detail.id == selected && (selected.is_none() || this.detail.read.is_some()) {
         return;
     }
-    this.detail = Detail {
-        id: selected,
-        ..Detail::default()
-    };
+    this.detail.id = selected;
+    this.detail.modified = None;
+    this.detail.read = None;
     let Some(id) = selected else {
         return;
     };
@@ -49,6 +59,51 @@ pub(super) fn request(this: &mut ScanWindow, cx: &mut Context<ScanWindow>) {
             }
         });
     }));
+}
+
+/// Counts the local snapshots of the scanned volume off the main thread.
+fn count_snapshots(this: &mut ScanWindow, cx: &mut Context<ScanWindow>) {
+    let Some(mount) = this
+        .scan
+        .read()
+        .volume()
+        .map(|volume| volume.mount_point.clone())
+    else {
+        return;
+    };
+    this.detail.counting = Some(cx.spawn(async move |this, cx| {
+        let count = cx
+            .background_spawn(async move {
+                let output = std::process::Command::new("/usr/bin/tmutil")
+                    .arg("listlocalsnapshots")
+                    .arg(&mount)
+                    .output()
+                    .ok()?;
+                output
+                    .status
+                    .success()
+                    .then(|| snapshot_count(&String::from_utf8_lossy(&output.stdout)))
+            })
+            .await;
+        let _ = this.update(cx, |this, cx| {
+            this.detail.snapshots = count;
+            cx.notify();
+        });
+    }));
+}
+
+/// The snapshots in `tmutil listlocalsnapshots` output. Its heading has spaces; each snapshot is
+/// one bare reverse-DNS name. Time Machine's and other backup apps' count, Apple's other
+/// `com.apple.` snapshots, such as for a software update, don't.
+fn snapshot_count(output: &str) -> usize {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.contains([' ', ':']) && line.contains('.'))
+        .filter(|line| {
+            !line.starts_with("com.apple.") || line.starts_with("com.apple.TimeMachine.")
+        })
+        .count()
 }
 
 /// What only the selection has and no row shows, as one quiet sentence: its item count and
@@ -87,9 +142,18 @@ pub(super) fn render(this: &ScanWindow, tree: &Tree, palette: &Palette) -> Div {
             };
             line.child(sentence)
         }
-        Some(Row::NotAccountedFor) => line.child(
-            "Used space the scan can't see: local snapshots, blocked folders and cloned files",
-        ),
+        Some(Row::NotAccountedFor) => line.child(match this.detail.snapshots {
+            Some(0) => {
+                "Used space the scan can't see, such as blocked folders. No local snapshots.".into()
+            }
+            Some(1) => "Used space the scan can't see: 1 local snapshot and blocked folders".into(),
+            Some(n) => {
+                format!("Used space the scan can't see: {n} local snapshots and blocked folders")
+            }
+            None => {
+                "Used space the scan can't see: local snapshots and blocked folders".to_string()
+            }
+        }),
         None => line,
     }
 }
@@ -99,4 +163,20 @@ fn capitalize(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_backup_snapshots_count() {
+        let output = "Snapshots for disk /:\n\
+            com.apple.TimeMachine.2026-11-25-101010.local\n\
+            com.apple.TimeMachine.2026-11-26-091500.local\n\
+            com.apple.os.update-0123456789ABCDEF\n\
+            com.synology.ActiveBackup.2026-11-24\n";
+        assert_eq!(snapshot_count(output), 3);
+        assert_eq!(snapshot_count("Snapshots for disk /:\n"), 0);
+    }
 }

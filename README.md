@@ -25,11 +25,11 @@ It is inspired by OmniDiskSweeper, which did this job well for years. Compactor 
 
 - **Columns sorted by size.** Miller columns, largest first, with a bar on every row showing its share of the parent. Size is the only sort order. You see the answer without choosing a view.
 - **Rows appear while the scan runs.** The scan streams into the window and the numbers grow in place. You can start digging before it finishes.
-- **Nothing is deleted by one key.** Space marks an item and puts it in the basket on the right. The basket previews the change: what is removed, where it goes (Trash or permanent) and how much it frees. Nothing happens until you review and apply.
-- **It knows what is safe to rebuild.** Folders like `node_modules`, Rust `target`, Xcode DerivedData and package caches get a tag. One lens lists every match in the scan by size, with the total.
-- **Honest numbers.** Sizes are space on disk, and one key switches to logical size. Hard links count once. The volume header shows used, free and purgeable, and the root column has a row for space the scan could not account for.
+- **Nothing is deleted by one key.** Space marks an item and puts it in the basket on the right. The basket previews the change: what is removed, where it goes (Trash or permanent), how much it frees, and which items changed this week. Nothing happens until you review and apply, and the result shows the free space before and after.
+- **It knows what is safe to rebuild.** Folders like `node_modules`, Rust `target`, Xcode DerivedData, package caches and anything tagged with `CACHEDIR.TAG` get a tag. One lens lists every match in the scan by size, with the total and when each was last used. A second lens lists the largest files, filtered by age if you like.
+- **Honest numbers.** Sizes are space on disk, and one key switches to logical size. Hard links and APFS clones count once, so a folder of pnpm projects shows what deleting it frees. The volume header shows used, free and purgeable, and the root column has a row for space the scan could not account for.
 - **Keyboard first.** Arrows or `hjkl`, Space to mark, `/` to filter, `Cmd+F` to fuzzy find across the whole scan, and a command palette that lists every action with its shortcut.
-- **Small and private.** One 16 MB app, no daemon, no menu bar item, no background work when no window is open. No telemetry and no crash reporting. Scan data stays in memory and is never written to disk. The only network request is the daily release check, which you can switch off.
+- **Small and private.** One 16 MB app, no daemon, no menu bar item, no background work when no window is open. No telemetry and no crash reporting. Scan data stays in memory and is never written to disk; a log of what Apply removed is written only if you switch it on. The only network request is the daily release check, which you can switch off.
 
 <table>
   <tr>
@@ -67,6 +67,7 @@ One key map, shown in the command palette, on the keys card (`?`) and in the str
 | `Cmd+Shift+C` | Copy a summary of the current column |
 | `Cmd+I` | Toggle space on disk and logical size |
 | `Cmd+L` | Reclaimable lens |
+| `Cmd+Shift+L` | Largest files lens, `A` there cycles the age filter |
 | `Cmd+N` | Show the picker |
 | `Cmd+O` | Choose a folder to scan |
 | `Cmd+Shift+Right`, `Cmd+Shift+Left` | Widen or narrow the focused column |
@@ -88,11 +89,15 @@ sibling = "Cargo.toml"
 [[rule]]
 label = "Nuxt cache"
 match = ".nuxt"
+
+[[disable]]
+match   = "vendor"
+sibling = "composer.json"
 ```
 
 - `match` is a directory name, a glob like `cmake-build-*`, or a path starting with `~/`.
 - `sibling` is optional. It names a file that must sit next to the match, so `target` only counts beside `Cargo.toml`.
-- Your rules are added to the built-in ones. A broken file is reported with its line number, and the scan runs with the built-in rules only.
+- Your rules are added to the built-in ones. A `[[disable]]` entry switches off the built-in rule with the same `match` and `sibling`. A broken file is reported with its line number, and the scan runs with the built-in rules only.
 
 Docker's disk image and `~/Library/Caches` as a whole are not built in. Removing them can lose data or break running apps. The full format and the built-in list are in the [rules contract](docs/contracts/rules.md).
 

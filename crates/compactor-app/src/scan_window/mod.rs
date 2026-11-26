@@ -212,7 +212,10 @@ impl ScanWindow {
             drag: None,
             strip: None,
             focus,
-            decorators: vec![Rc::new(reclaimable::tag)],
+            decorators: vec![
+                Rc::new(reclaimable::tag),
+                Rc::new(crate::simulators::decorate),
+            ],
             basket: BasketSlot::default(),
             detail: detail::Detail::default(),
             keys_open: false,
@@ -636,6 +639,7 @@ impl Render for ScanWindow {
             .on_action(|_: &GrantFullDiskAccess, _, cx| crate::access_hint::grant(cx))
             .on_action(|_: &HideAccessHint, _, cx| crate::access_hint::hide(cx))
             .on_action(cx.listener(Self::toggle_lens))
+            .on_action(cx.listener(Self::toggle_files))
             .on_action(cx.listener(Self::show_rules))
             .on_action(cx.listener(Self::open_rules_file))
             .on_action(cx.listener(Self::command_palette))
