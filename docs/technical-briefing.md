@@ -35,7 +35,7 @@ Treemap or sunburst views, saved scans and diffs between scans, live updates fro
 
 ## Architecture
 
-**Stack**: Rust, edition 2024, a Cargo workspace. gpui from the `gpui-pre` crates.io snapshot, the pin Shot Studio uses. `gpui-component` supplies the standard widgets, see [0009](decisions/0009-gpui-component-for-standard-widgets.md). Milestone 01 pins the toolchain and every version in `Cargo.toml` and [sources/manifest.json](../sources/manifest.json).
+**Stack**: Rust, edition 2024, a Cargo workspace. gpui from the `gpui-pre` crates.io snapshot, the pin Shot Studio uses. Every widget is drawn on raw gpui, see [0012](decisions/0012-no-gpui-component.md). Milestone 01 pins the toolchain and every version in `Cargo.toml` and [sources/manifest.json](../sources/manifest.json).
 
 **Crates**:
 

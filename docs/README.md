@@ -26,7 +26,7 @@ Compactor is a macOS app that scans a disk or folder, shows what takes the space
 
 ## References
 
-Pinned in [sources/manifest.json](../sources/manifest.json): gpui (Apache-2.0, the UI framework), gpui-component (Apache-2.0, proposed for standard widgets) and Shot Studio (MIT, the template for workspace, bundle and release).
+Pinned in [sources/manifest.json](../sources/manifest.json): gpui (Apache-2.0, the UI framework), the Material Icon Theme (MIT, file and folder icons) and Shot Studio (MIT, the template for workspace, bundle and release).
 
 The product being replaced is OmniDiskSweeper 1.12 by The Omni Group. It is closed source. Compactor takes its column layout and nothing else: no code, names, icons or artwork.
 

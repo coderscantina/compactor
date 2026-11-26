@@ -1,10 +1,11 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. `perf/binary-size` waits for review. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
 - `main`: local, ahead of `origin/main` by milestone 10, the scan footprint work and `perf/footprint-2` (merge `0377825`): a 40-byte node, names stored once, a kept list of largest files. Not pushed. The release of these changes follows on 2026-11-27.
+- `perf/binary-size`: from `main`, the stripped binary 15.62 → 10.40 MB: one codegen unit, gpui-component replaced by `src/root.rs` (decision [0012](decisions/0012-no-gpui-component.md)), the Material icons deflated by `build.rs`. Checks pass. The dialog, backdrop and tooltip are not seen on screen yet: the Mac was locked, so windows didn't draw. Waits for Mike's look and his go to merge.
 - No other branches.
 - No worktrees.
 
