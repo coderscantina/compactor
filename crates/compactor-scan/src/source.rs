@@ -9,7 +9,8 @@ use std::path::Path;
 use crate::attr::{BulkReader, Listing, Meta};
 use crate::tree::{Kind, State};
 
-/// What the scanner needs to know about one directory entry.
+/// What the scanner needs to know about one directory entry. Entries from another source carry no
+/// modification time or clone id: their dates are unknown and their clones count at every path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawEntry {
     pub name: OsString,
@@ -35,6 +36,8 @@ impl RawEntry {
             ino: self.ino,
             disk: self.disk,
             logical: self.logical,
+            modified: 0,
+            clone: None,
             rule: None,
         }
     }

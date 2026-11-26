@@ -1,6 +1,6 @@
 # 0002: sizes are space on disk, with a toggle to logical
 
-Status: Adopted by Mike on 2026-11-25
+Status: Adopted by Mike on 2026-11-25. Clones are counted once since [0011](0011-clones-dates-and-the-largest-files-lens.md).
 
 ## Problem
 

@@ -1,8 +1,11 @@
 //! Trees from a literal description, for tests without a disk.
 
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::attr::Meta;
 use crate::source::RawEntry;
 use crate::tree::{EntryId, Kind, Tree};
 use crate::volume::Volume;
@@ -60,6 +63,35 @@ impl TreeBuilder {
         self.leaf(path.as_ref(), Kind::File, disk, logical, 2, Some(file))
     }
 
+    /// A file last modified at `modified`. Directories created for it take that time too, as the
+    /// newest below them.
+    pub fn dated_file(
+        mut self,
+        path: impl AsRef<Path>,
+        disk: u64,
+        logical: u64,
+        modified: SystemTime,
+    ) -> Self {
+        let secs = modified.duration_since(UNIX_EPOCH).map_or(0, |since| {
+            u32::try_from(since.as_secs()).unwrap_or(u32::MAX)
+        });
+        self.leaf_meta(path.as_ref(), disk, logical, secs, None);
+        self
+    }
+
+    /// One path of a set of full APFS clones. Paths with the same `clone` share their blocks,
+    /// counted at the first path added.
+    pub fn clone_file(
+        mut self,
+        path: impl AsRef<Path>,
+        disk: u64,
+        logical: u64,
+        clone: u64,
+    ) -> Self {
+        self.leaf_meta(path.as_ref(), disk, logical, 0, Some(clone));
+        self
+    }
+
     /// An empty directory.
     pub fn dir(mut self, path: impl AsRef<Path>) -> Self {
         self.dir_at(path.as_ref());
@@ -105,6 +137,24 @@ impl TreeBuilder {
         let raw = self.raw(path, kind, disk, logical, nlink, ino);
         self.tree.insert(parent, &raw);
         self
+    }
+
+    fn leaf_meta(
+        &mut self,
+        path: &Path,
+        disk: u64,
+        logical: u64,
+        modified: u32,
+        clone: Option<u64>,
+    ) {
+        let parent = self.parent_of(path);
+        let raw = self.raw(path, Kind::File, disk, logical, 1, None);
+        let meta = Meta {
+            modified,
+            clone,
+            ..raw.meta()
+        };
+        self.tree.insert_meta(parent, raw.name.as_bytes(), &meta);
     }
 
     fn raw(

@@ -6,6 +6,7 @@ use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::attr::{Listing, Meta};
 use crate::rules::RuleSet;
@@ -41,6 +42,8 @@ pub enum State {
     OtherVolume,
     /// A hard link whose file is counted at another path. Its sizes are zero.
     Linked,
+    /// A file whose blocks are all shared with a clone counted at another path. Its sizes are zero.
+    Cloned,
 }
 
 /// Which of the two sizes a view shows.
@@ -88,6 +91,9 @@ const NONE: u32 = u32::MAX;
 
 /// 48 bytes. The name lives in the tree's shared name buffer.
 struct Node {
+    /// Modification time in seconds since 1970, for a directory the newest of its own and of
+    /// everything below it. 0 when unknown.
+    modified: u32,
     name_start: u32,
     name_len: u16,
     kind: Kind,
@@ -102,14 +108,23 @@ struct Node {
     sizes: Sizes,
 }
 
-/// Identifies a file by device and inode, for hard link accounting.
-type FileKey = (u64, u64);
+/// Identifies the blocks several paths share: a hard-linked file by inode, or full APFS clones by
+/// clone id. No device: the scan never descends into another one. 12 bytes, packed, because
+/// clone-heavy folders such as pnpm projects hold one per file.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(C, packed(4))]
+struct FileKey {
+    id: u64,
+    clone: bool,
+}
 
-/// The paths of one hard-linked file. `counted` carries the sizes, the others are [`State::Linked`].
+/// The paths of one hard-linked file or one set of full clones. `counted` carries the sizes, the
+/// others are [`State::Linked`] or [`State::Cloned`].
 struct LinkGroup {
-    counted: EntryId,
+    /// Node indexes, all of the tree's current generation.
+    counted: u32,
     sizes: Sizes,
-    others: Vec<EntryId>,
+    others: Vec<u32>,
 }
 
 /// The result of a scan. Read it through [`crate::Scan::read`] while a scan runs.
@@ -119,8 +134,15 @@ struct LinkGroup {
 pub struct Tree {
     nodes: Vec<Node>,
     names: Vec<u8>,
+    /// Files with more than one link or a full clone, seen at one path so far, by node index.
+    /// Most clones have their twin outside the scan, so they stay here, at a third of a group's
+    /// cost. An entry whose node was removed since is stale and taken over by the next path.
+    /// Indexed by [`FileKey::clone`], keyed by [`FileKey::id`]: 16 bytes a slot.
+    first: [HashMap<u64, u32>; 2],
+    /// Files seen at two paths or more.
     links: HashMap<FileKey, LinkGroup>,
-    link_keys: HashMap<EntryId, FileKey>,
+    /// The group of each path in [`Tree::links`], by node index.
+    link_keys: HashMap<u32, FileKey>,
     blocked: u64,
     root_dev: u64,
     volume: Option<Volume>,
@@ -170,6 +192,13 @@ impl<'a> Entry<'a> {
         self.node().sizes
     }
 
+    /// When the entry was last modified, for a directory the newest change at any depth below it.
+    /// `None` when unknown, such as for entries listed by the root helper.
+    pub fn modified(&self) -> Option<SystemTime> {
+        let secs = self.node().modified;
+        (secs != 0).then(|| UNIX_EPOCH + Duration::from_secs(secs.into()))
+    }
+
     pub fn size(&self, mode: SizeMode) -> u64 {
         self.node().sizes.get(mode)
     }
@@ -189,6 +218,11 @@ impl<'a> Entry<'a> {
         self.tree.rules.as_deref()?.label(self.node().rule?)
     }
 
+    /// The full path, see [`Tree::path`].
+    pub fn path(&self) -> Option<PathBuf> {
+        self.tree.path(self.id)
+    }
+
     /// `None` for the root.
     pub fn parent(&self) -> Option<EntryId> {
         let parent = self.node().parent;
@@ -202,6 +236,7 @@ impl Tree {
         let mut tree = Tree {
             nodes: Vec::new(),
             names: Vec::new(),
+            first: Default::default(),
             links: HashMap::new(),
             link_keys: HashMap::new(),
             blocked: 0,
@@ -326,6 +361,81 @@ impl Tree {
         total
     }
 
+    /// The `limit` largest files in `mode`, largest first, ties by name. Everything inside a
+    /// reclaimable match is left out, and so are linked and cloned paths, whose size counts at
+    /// another path. One pass over the tree with a bounded heap.
+    pub fn largest_files(&self, limit: usize, mode: SizeMode) -> Vec<EntryId> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(limit + 1);
+        let mut stack = vec![self.nodes[0].first_child];
+        while let Some(mut index) = stack.pop() {
+            while index != NONE {
+                let node = &self.nodes[index as usize];
+                if node.rule.is_none() {
+                    if node.kind == Kind::Directory {
+                        stack.push(node.first_child);
+                    } else if node.kind == Kind::File && node.state == State::Ok {
+                        heap.push(Reverse((node.sizes.get(mode), index)));
+                        if heap.len() > limit {
+                            heap.pop();
+                        }
+                    }
+                }
+                index = node.next_sibling;
+            }
+        }
+        let mut files: Vec<EntryId> = heap
+            .into_iter()
+            .map(|Reverse((_, index))| self.id_at(index))
+            .collect();
+        files.sort_by(|a, b| {
+            let (a, b) = (Entry { tree: self, id: *a }, Entry { tree: self, id: *b });
+            b.size(mode)
+                .cmp(&a.size(mode))
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        files
+    }
+
+    /// How many of the files inside `items` share their blocks with a path outside all of them,
+    /// as hard links or full clones: deleting the items frees less than their size by those
+    /// files.
+    pub fn shared_outside(&self, items: &[EntryId]) -> usize {
+        let items: std::collections::HashSet<u32> = items
+            .iter()
+            .filter(|id| self.entry(**id).is_some())
+            .map(|id| id.index)
+            .collect();
+        let inside = |id: EntryId| {
+            let mut index = id.index;
+            while index != NONE {
+                if items.contains(&index) {
+                    return true;
+                }
+                index = self.nodes[index as usize].parent;
+            }
+            false
+        };
+        self.links
+            .values()
+            .map(|group| {
+                let paths = || {
+                    std::iter::once(group.counted)
+                        .chain(group.others.iter().copied())
+                        .map(|index| self.id_at(index))
+                };
+                let within = paths().filter(|id| inside(*id)).count();
+                if within > 0 && paths().any(|id| !inside(id)) {
+                    within
+                } else {
+                    0
+                }
+            })
+            .sum()
+    }
+
     /// The rules of the latest scan or rescan, which name the tags. `None` when it ran without.
     pub fn rules(&self) -> Option<&RuleSet> {
         self.rules.as_deref()
@@ -344,12 +454,21 @@ impl Tree {
         false
     }
 
+    /// Tags a live directory that isn't tagged yet with a rule. Nothing below it may be tagged.
+    pub(crate) fn tag(&mut self, id: EntryId, rule: RuleId) {
+        if self.entry(id).is_none() || self.nodes[id.index as usize].rule.is_some() {
+            return;
+        }
+        self.nodes[id.index as usize].rule = Some(rule);
+        self.matched.push(id);
+    }
+
     pub(crate) fn set_rules(&mut self, rules: Option<Arc<RuleSet>>) {
         self.rules = rules;
     }
 
     /// Removes an entry and everything below it after a delete, and updates every ancestor. A
-    /// hard-linked file counted here moves its sizes to one of its remaining paths. Returns
+    /// hard-linked or cloned file counted here moves its sizes to one of its remaining paths. Returns
     /// `false` for the root and for removed entries.
     pub fn remove(&mut self, id: EntryId) -> bool {
         if id == self.root() || self.entry(id).is_none() {
@@ -364,8 +483,18 @@ impl Tree {
     /// their own allocation and grow as their children are inserted. Returns `None` when the
     /// parent was removed in the meantime.
     pub(crate) fn insert(&mut self, parent: EntryId, raw: &RawEntry) -> Option<EntryId> {
+        self.insert_meta(parent, raw.name.as_bytes(), &raw.meta())
+    }
+
+    /// [`Tree::insert`] with the scanner's own metadata.
+    pub(crate) fn insert_meta(
+        &mut self,
+        parent: EntryId,
+        name: &[u8],
+        meta: &Meta,
+    ) -> Option<EntryId> {
         self.entry(parent)?;
-        Some(self.attach(parent, raw.name.as_bytes(), &raw.meta()))
+        Some(self.attach(parent, name, meta))
     }
 
     /// Adds one directory listing below `parent` and records in `walk` the entries to descend
@@ -406,10 +535,18 @@ impl Tree {
             child = next;
         }
         self.unaccount(id);
+        if meta.kind != Kind::Directory {
+            // Its clone id may have changed with its contents.
+            for first in &mut self.first {
+                first.retain(|_, index| *index != id.index);
+            }
+        }
         let state = self.state_of(meta);
         let node = &mut self.nodes[id.index as usize];
         node.kind = meta.kind;
         node.state = state;
+        node.modified = meta.modified;
+        self.touch(id, meta.modified);
         self.account(id, meta);
         meta.kind == Kind::Directory && state == State::Ok
     }
@@ -423,8 +560,10 @@ impl Tree {
         root.items = 0;
         root.sizes = Sizes::default();
         root.state = State::Ok;
+        root.modified = 0;
         self.nodes.truncate(1);
         self.names.truncate(name_len);
+        self.first.iter_mut().for_each(HashMap::clear);
         self.links.clear();
         self.link_keys.clear();
         self.matched.clear();
@@ -477,11 +616,13 @@ impl Tree {
         let first = std::mem::replace(&mut self.nodes[parent.index as usize].first_child, id.index);
         let node = &mut self.nodes[id.index as usize];
         node.next_sibling = first;
+        node.modified = meta.modified;
         if meta.rule.is_some() && state == State::Ok {
             node.rule = meta.rule;
             self.matched.push(id);
         }
         self.for_ancestors(id, |node| node.items += 1);
+        self.touch(id, meta.modified);
         self.account(id, meta);
         id
     }
@@ -489,6 +630,7 @@ impl Tree {
     fn push_node(&mut self, name: &[u8], kind: Kind, state: State, parent: u32) -> EntryId {
         let id = self.id_at(u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries"));
         self.nodes.push(Node {
+            modified: 0,
             name_start: u32::try_from(self.names.len()).expect("names fit in 4 GB"),
             name_len: u16::try_from(name.len()).expect("a name is at most NAME_MAX bytes"),
             kind,
@@ -515,14 +657,28 @@ impl Tree {
         }
     }
 
+    /// Raises the modification time of the ancestors of `id` to `modified`. Every directory's time
+    /// is at least its children's, so the walk stops at the first ancestor that is newer.
+    fn touch(&mut self, id: EntryId, modified: u32) {
+        let mut parent = self.nodes[id.index as usize].parent;
+        while parent != NONE {
+            let node = &mut self.nodes[parent as usize];
+            if node.modified >= modified {
+                break;
+            }
+            node.modified = modified;
+            parent = node.parent;
+        }
+    }
+
     /// Adds `sizes` to an entry and all its ancestors.
     fn grow(&mut self, id: EntryId, sizes: Sizes) {
         self.nodes[id.index as usize].sizes.add(sizes);
         self.for_ancestors(id, |node| node.sizes.add(sizes));
     }
 
-    /// Gives a fresh entry its own sizes from `meta`, joining a hard link group if it has more
-    /// than one link. The entry must have no children. A path joining a group whose file has
+    /// Gives a fresh entry its own sizes from `meta`, joining a group if it is a full clone or has
+    /// more than one link. The entry must have no children. A path joining a group whose file has
     /// changed size since its counted path was read moves the group to the new sizes.
     fn account(&mut self, id: EntryId, meta: &Meta) {
         let node = &self.nodes[id.index as usize];
@@ -537,29 +693,64 @@ impl Tree {
                 meta.logical
             },
         };
-        if meta.kind != Kind::Directory && meta.nlink > 1 {
-            let key = (meta.dev, meta.ino);
-            self.link_keys.insert(id, key);
-            if let Some(group) = self.links.get_mut(&key) {
-                group.others.push(id);
-                let (counted, old) = (group.counted, std::mem::replace(&mut group.sizes, own));
-                self.nodes[id.index as usize].state = State::Linked;
-                if old != own {
-                    self.shrink(counted, old);
-                    self.grow(counted, own);
-                }
-                return;
-            }
+        let key = match meta.clone {
+            _ if meta.kind == Kind::Directory => None,
+            Some(clone) => Some(FileKey {
+                id: clone,
+                clone: true,
+            }),
+            None if meta.nlink > 1 => Some(FileKey {
+                id: meta.ino,
+                clone: false,
+            }),
+            None => None,
+        };
+        if let Some(key) = key
+            && self.join(id, key, own)
+        {
+            return;
+        }
+        self.grow(id, own);
+    }
+
+    /// Adds `id` to the paths of `key`. Returns `true` when another path counts the file, and `id`
+    /// became [`State::Linked`] or [`State::Cloned`] with no sizes of its own.
+    fn join(&mut self, id: EntryId, key: FileKey, own: Sizes) -> bool {
+        if !self.links.contains_key(&key) {
+            let first = self.first[usize::from(key.clone)].insert({ key.id }, id.index);
+            let Some(index) =
+                first.filter(|index| *index != id.index && !self.nodes[*index as usize].removed)
+            else {
+                return false;
+            };
+            // The second path: the first one becomes the counted path of a group.
+            self.first[usize::from(key.clone)].remove(&{ key.id });
+            self.link_keys.insert(index, key);
+            let sizes = self.nodes[index as usize].sizes;
             self.links.insert(
                 key,
                 LinkGroup {
-                    counted: id,
-                    sizes: own,
+                    counted: index,
+                    sizes,
                     others: Vec::new(),
                 },
             );
         }
-        self.grow(id, own);
+        self.link_keys.insert(id.index, key);
+        let group = self.links.get_mut(&key).expect("the group exists");
+        group.others.push(id.index);
+        let (counted, old) = (group.counted, std::mem::replace(&mut group.sizes, own));
+        let counted = self.id_at(counted);
+        self.nodes[id.index as usize].state = if key.clone {
+            State::Cloned
+        } else {
+            State::Linked
+        };
+        if old != own {
+            self.shrink(counted, old);
+            self.grow(counted, own);
+        }
+        true
     }
 
     /// Takes `sizes` out of an entry and all its ancestors.
@@ -569,7 +760,7 @@ impl Tree {
     }
 
     /// Takes an entry's own sizes back out of it and its ancestors, as if it had none. The entry
-    /// must have no children. A counted hard link hands its sizes to another path.
+    /// must have no children. A counted link or clone hands its sizes to another path.
     fn unaccount(&mut self, id: EntryId) {
         let own = std::mem::take(&mut self.nodes[id.index as usize].sizes);
         self.for_ancestors(id, |node| node.sizes.sub(own));
@@ -581,24 +772,22 @@ impl Tree {
         node.state = State::Ok;
     }
 
-    /// Removes `id` from its hard link group. If it was the counted path, the first remaining
+    /// Removes `id` from its group of links or clones. If it was the counted path, the first remaining
     /// path that isn't removed becomes counted and gets the sizes.
     fn leave_link_group(&mut self, id: EntryId) {
-        let Some(key) = self.link_keys.remove(&id) else {
+        let Some(key) = self.link_keys.remove(&id.index) else {
             return;
         };
         // Gone when its counted path left first in a subtree that holds all its paths.
         let Some(group) = self.links.get_mut(&key) else {
             return;
         };
-        if group.counted != id {
-            group.others.retain(|other| *other != id);
+        if group.counted != id.index {
+            group.others.retain(|other| *other != id.index);
             return;
         }
         let nodes = &self.nodes;
-        group
-            .others
-            .retain(|other| !nodes[other.index as usize].removed);
+        group.others.retain(|other| !nodes[*other as usize].removed);
         if group.others.is_empty() {
             self.links.remove(&key);
             return;
@@ -606,6 +795,7 @@ impl Tree {
         let promoted = group.others.remove(0);
         group.counted = promoted;
         let sizes = group.sizes;
+        let promoted = self.id_at(promoted);
         self.nodes[promoted.index as usize].state = State::Ok;
         self.grow(promoted, sizes);
     }
@@ -790,6 +980,111 @@ pub(crate) mod tests {
         );
         assert_eq!(tree.totals().disk, 4106);
         assert_consistent(&tree);
+    }
+
+    #[test]
+    fn full_clones_count_once_and_move_on_remove() {
+        let mut tree = TreeBuilder::new("/r")
+            .clone_file("x/one", 4096, 4000, 9)
+            .clone_file("y/two", 4096, 4000, 9)
+            .clone_file("y/other", 4096, 4000, 10)
+            .build();
+        assert_eq!(tree.totals().disk, 8192);
+        let two = find(&tree, "y/two");
+        assert_eq!(tree.entry(two).unwrap().state(), State::Cloned);
+        assert_eq!(tree.entry(two).unwrap().size(SizeMode::Disk), 0);
+        assert_consistent(&tree);
+
+        assert!(tree.remove(find(&tree, "x")));
+        assert_eq!(tree.entry(two).unwrap().state(), State::Ok);
+        assert_eq!(tree.totals().disk, 8192);
+        assert_consistent(&tree);
+    }
+
+    #[test]
+    fn largest_files_skip_matches_and_shared_paths() {
+        let mut tree = TreeBuilder::new("/r")
+            .file("a/big", 900, 900)
+            .file("a/small", 10, 10)
+            .file("b/mid", 500, 500)
+            .hard_link("c/one", 700, 700, 3)
+            .hard_link("c/two", 700, 700, 3)
+            .file("d/huge", 5_000, 5_000)
+            .build();
+        let d = find(&tree, "d");
+        tree.tag(d, RuleId(NonZeroU16::MIN));
+        let names = |tree: &Tree, limit| {
+            tree.largest_files(limit, SizeMode::Disk)
+                .into_iter()
+                .map(|id| tree.entry(id).unwrap().name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&tree, 3), ["big", "one", "mid"]);
+        assert_eq!(names(&tree, 10), ["big", "one", "mid", "small"]);
+    }
+
+    #[test]
+    fn shared_outside_counts_files_whose_twin_is_kept() {
+        let tree = TreeBuilder::new("/r")
+            .hard_link("x/one", 10, 10, 3)
+            .hard_link("y/two", 10, 10, 3)
+            .clone_file("x/a", 10, 10, 9)
+            .clone_file("x/b", 10, 10, 9)
+            .build();
+        let (x, y) = (find(&tree, "x"), find(&tree, "y"));
+        assert_eq!(tree.shared_outside(&[x]), 1);
+        assert_eq!(tree.shared_outside(&[x, y]), 0);
+        assert_eq!(tree.shared_outside(&[find(&tree, "x/a")]), 1);
+    }
+
+    #[test]
+    fn a_removed_single_clone_leaves_the_next_path_counted() {
+        let mut tree = TreeBuilder::new("/r")
+            .clone_file("x/one", 4096, 4000, 9)
+            .file("y/other", 10, 10)
+            .build();
+        assert!(tree.remove(find(&tree, "x")));
+        let y = find(&tree, "y");
+        let meta = Meta {
+            kind: Kind::File,
+            state: State::Ok,
+            nlink: 1,
+            dev: 1,
+            ino: 77,
+            disk: 4096,
+            logical: 4000,
+            modified: 0,
+            clone: Some(9),
+            rule: None,
+        };
+        let two = tree.insert_meta(y, b"two", &meta).unwrap();
+        assert_eq!(tree.entry(two).unwrap().state(), State::Ok);
+        assert_eq!(tree.totals().disk, 4106);
+        assert_consistent(&tree);
+    }
+
+    #[test]
+    fn directories_carry_the_newest_time_below_them() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        let tree = TreeBuilder::new("/r")
+            .dated_file("a/old", 1, 1, at(1_000))
+            .dated_file("a/b/new", 1, 1, at(5_000))
+            .dated_file("c/mid", 1, 1, at(3_000))
+            .build();
+        let modified = |path| tree.entry(find(&tree, path)).unwrap().modified();
+        assert_eq!(modified("a"), Some(at(5_000)));
+        assert_eq!(modified("a/b"), Some(at(5_000)));
+        assert_eq!(modified("c"), Some(at(3_000)));
+        assert_eq!(tree.entry(tree.root()).unwrap().modified(), Some(at(5_000)));
+        assert_eq!(
+            TreeBuilder::new("/r")
+                .file("f", 1, 1)
+                .build()
+                .entry(tree.root())
+                .unwrap()
+                .modified(),
+            None
+        );
     }
 
     #[test]

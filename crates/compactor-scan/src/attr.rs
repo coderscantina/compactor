@@ -3,7 +3,8 @@
 //! Sizes match `stat`: space on disk is `ATTR_FILE_ALLOCSIZE` (`st_blocks * 512`, all forks),
 //! logical size is `ATTR_FILE_DATALENGTH` (`st_size`). Mount points are recognised by
 //! `ATTR_DIR_MOUNTSTATUS`, because on macOS a mounted volume can report the same device id as
-//! its parent (`/System/Volumes/Data` and `/`).
+//! its parent (`/System/Volumes/Data` and `/`). APFS also returns each file's clone id and
+//! whether all its blocks are shared, in the same read (`FSOPT_ATTR_CMN_EXTENDED`).
 
 use std::ffi::CString;
 use std::io;
@@ -21,6 +22,10 @@ const DIR_MNTSTATUS_TRIGGER: u32 = 0x2;
 const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const VLNK: u32 = 5;
+/// From `ATTR_CMNEXT_EXT_FLAGS`: every block of the file is shared with another file.
+const EF_SHARES_ALL_BLOCKS: u64 = 0x40;
+/// Options of both reads: extended attributes, such as the clone id, travel in the fork group.
+const OPTIONS: u32 = libc::FSOPT_ATTR_CMN_EXTENDED;
 
 /// What the scanner keeps of one entry besides its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +39,11 @@ pub(crate) struct Meta {
     pub ino: u64,
     pub disk: u64,
     pub logical: u64,
+    /// Modification time in seconds since 1970, 0 when unknown.
+    pub modified: u32,
+    /// The APFS clone id of a file whose blocks are all shared with another file. Files with the
+    /// same id hold the same blocks.
+    pub clone: Option<u64>,
     /// The reclaimable rule the walker matched this directory with.
     pub rule: Option<RuleId>,
 }
@@ -109,6 +119,7 @@ fn attributes(bulk: bool) -> libc::attrlist {
             | libc::ATTR_CMN_NAME
             | libc::ATTR_CMN_DEVID
             | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_MODTIME
             | libc::ATTR_CMN_FILEID
             | if bulk { ATTR_CMN_ERROR } else { 0 },
         volattr: 0,
@@ -116,7 +127,10 @@ fn attributes(bulk: bool) -> libc::attrlist {
         fileattr: libc::ATTR_FILE_LINKCOUNT
             | libc::ATTR_FILE_ALLOCSIZE
             | libc::ATTR_FILE_DATALENGTH,
-        forkattr: 0,
+        // EXT_FLAGS costs APFS a look at a cloned file's extents: about 10% more scan time on a
+        // folder of pnpm projects, where most files are clones. Without it a clone's original
+        // can't be told from a plain file.
+        forkattr: libc::ATTR_CMNEXT_CLONEID | libc::ATTR_CMNEXT_EXT_FLAGS,
     }
 }
 
@@ -147,7 +161,7 @@ impl BulkReader {
                     (&raw mut attrs).cast(),
                     self.buf.as_mut_ptr().cast(),
                     self.buf.len(),
-                    0,
+                    OPTIONS.into(),
                 )
             };
             if count >= 0 {
@@ -189,8 +203,13 @@ pub(crate) fn stat(path: &Path, follow: bool) -> io::Result<Meta> {
         _ => c_path(path)?,
     };
     let mut attrs = attributes(false);
-    let mut buf = [0u8; 256];
-    let options = if follow { 0 } else { libc::FSOPT_NOFOLLOW };
+    // Room for the attributes and the longest name, 255 UTF-16 units as UTF-8.
+    let mut buf = [0u8; 1024];
+    let options = if follow {
+        OPTIONS
+    } else {
+        OPTIONS | libc::FSOPT_NOFOLLOW
+    };
     // SAFETY: `name` is NUL terminated, `attrs` and `buf` are valid for the call, and the
     // directory is open or AT_FDCWD.
     let result = unsafe {
@@ -273,7 +292,7 @@ fn read<const N: usize>(buf: &[u8], at: usize) -> Option<[u8; N]> {
 fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
     let word = |at: usize| read::<4>(entry, at).map(u32::from_ne_bytes);
     // attribute_set_t: common, vol, dir, file, fork.
-    let returned = [word(4)?, word(8)?, word(12)?, word(16)?];
+    let returned = [word(4)?, word(8)?, word(12)?, word(16)?, word(20)?];
     let mut at = 24;
     // The offset of the attribute if it was returned.
     let mut slot = |group: usize, bit: u32, size: usize| {
@@ -285,6 +304,7 @@ fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
     let name_at = slot(0, libc::ATTR_CMN_NAME, 8);
     let dev_at = slot(0, libc::ATTR_CMN_DEVID, 4);
     let type_at = slot(0, libc::ATTR_CMN_OBJTYPE, 4);
+    let modified_at = slot(0, libc::ATTR_CMN_MODTIME, 16);
     let ino_at = slot(0, libc::ATTR_CMN_FILEID, 8);
     let error_at = slot(0, ATTR_CMN_ERROR, 4);
     let mount_at = slot(2, libc::ATTR_DIR_MOUNTSTATUS, 4);
@@ -292,6 +312,8 @@ fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
     let nlink_at = slot(3, libc::ATTR_FILE_LINKCOUNT, 4);
     let alloc_at = slot(3, libc::ATTR_FILE_ALLOCSIZE, 8);
     let length_at = slot(3, libc::ATTR_FILE_DATALENGTH, 8);
+    let clone_at = slot(4, libc::ATTR_CMNEXT_CLONEID, 8);
+    let flags_at = slot(4, libc::ATTR_CMNEXT_EXT_FLAGS, 8);
 
     let u32_at = |at: Option<usize>| at.and_then(word).unwrap_or(0);
     let u64_at = |at: Option<usize>| {
@@ -321,6 +343,15 @@ fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
         Kind::Directory => (u64_at(dir_alloc_at), 0),
         _ => (u64_at(alloc_at), u64_at(length_at)),
     };
+    // A `timespec`: seconds as i64, then nanoseconds.
+    let modified = modified_at
+        .and_then(|at| read::<8>(entry, at))
+        .map_or(0, |secs| {
+            u32::try_from(i64::from_ne_bytes(secs).max(0)).unwrap_or(u32::MAX)
+        });
+    let shares_all = u64_at(flags_at) & EF_SHARES_ALL_BLOCKS != 0;
+    let clone = (kind == Kind::File && shares_all && !errored && clone_at.is_some())
+        .then(|| u64_at(clone_at));
     let meta = Meta {
         kind,
         state: if kind == Kind::Directory && mounted {
@@ -334,6 +365,8 @@ fn parse(entry: &[u8]) -> Option<(&[u8], Meta)> {
         ino: u64_at(ino_at),
         disk,
         logical,
+        modified,
+        clone,
         rule: None,
     };
     Some((name, meta))
@@ -384,6 +417,33 @@ mod tests {
     }
 
     #[test]
+    fn full_clones_share_an_id_and_times_match_lstat() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        fs::write(&original, vec![7u8; 1 << 20]).unwrap();
+        fs::write(dir.path().join("plain"), vec![7u8; 1 << 20]).unwrap();
+        let (from, to) = (
+            c_path(&original).unwrap(),
+            c_path(&dir.path().join("clone")).unwrap(),
+        );
+        // SAFETY: both paths are NUL terminated.
+        assert_eq!(unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) }, 0);
+
+        let entries = list(dir.path());
+        let clone_of = |name: &[u8]| entries.iter().find(|(n, _)| n == name).unwrap().1.clone;
+        assert!(
+            clone_of(b"original").is_some(),
+            "the temp folder is on APFS"
+        );
+        assert_eq!(clone_of(b"original"), clone_of(b"clone"));
+        assert_eq!(clone_of(b"plain"), None);
+        for (name, meta) in &entries {
+            let lstat = fs::symlink_metadata(dir.path().join(std::ffi::OsStr::from_bytes(name)));
+            assert_eq!(i64::from(meta.modified), lstat.unwrap().mtime());
+        }
+    }
+
+    #[test]
     fn a_listing_past_its_offsets_fails_instead_of_panicking() {
         let mut listing = Listing::default();
         let meta = Meta {
@@ -394,6 +454,8 @@ mod tests {
             ino: 0,
             disk: 0,
             logical: 0,
+            modified: 0,
+            clone: None,
             rule: None,
         };
         assert!(listing.push(&vec![b'a'; 70_000], meta).is_err());
