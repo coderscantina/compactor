@@ -3,7 +3,6 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::OsStr;
-use std::hash::BuildHasherDefault;
 use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -226,14 +225,17 @@ impl Node {
     }
 }
 
-/// The names of all entries in one buffer, each as a LEB128 length and its bytes. During a job
-/// a name already in the buffer is stored once: most names in a developer's folder repeat
-/// (`index.js`, `package.json`). The lookup is dropped when the job ends.
+/// The names of all entries in one buffer, each as a LEB128 length and its bytes. A name already
+/// in the buffer is stored once: most names in a developer's folder repeat (`index.js`,
+/// `package.json`). On `~/Development` 18 bytes of names per entry hold 6.6 unique.
 #[derive(Default)]
 struct Names {
     bytes: Vec<u8>,
-    /// Name hash to the start of its first copy. A hash collision just stores the name again.
-    seen: HashMap<u64, u32, BuildHasherDefault<HashIsKey>>,
+    /// An open-addressing set of name starts, `NONE` for an empty slot, at most three quarters
+    /// full. 4 bytes a slot, a quarter of a `HashMap<u64, u32>`'s, and kept for the tree's
+    /// life: freed, its blocks stay with the allocator and count against the footprint anyway.
+    seen: Vec<u32>,
+    count: usize,
 }
 
 impl Names {
@@ -256,14 +258,15 @@ impl Names {
         }
     }
 
-    /// Stores `name` and returns its start, or the start of an earlier copy from this job.
+    /// Stores `name` and returns its start, or the start of an earlier copy.
     fn add(&mut self, name: &[u8]) -> u32 {
-        let hash = hash(name);
-        if let Some(&start) = self.seen.get(&hash)
-            && self.get(start) == name
-        {
-            return start;
+        if (self.count + 1) * 4 > self.seen.len() * 3 {
+            self.grow();
         }
+        let slot = match self.find(name) {
+            Ok(start) => return start,
+            Err(slot) => slot,
+        };
         let start = u32::try_from(self.bytes.len()).expect("names fit in 4 GB");
         let mut len = name.len();
         loop {
@@ -276,21 +279,47 @@ impl Names {
             self.bytes.push(byte | 0x80);
         }
         self.bytes.extend_from_slice(name);
-        self.seen.entry(hash).or_insert(start);
+        self.seen[slot] = start;
+        self.count += 1;
         start
     }
 
-    /// Ends a job: drops the lookup and the spare room.
-    fn settle(&mut self) {
-        self.seen = HashMap::default();
+    /// The start of `name`, or the empty slot where it goes.
+    fn find(&self, name: &[u8]) -> Result<u32, usize> {
+        let mask = self.seen.len() - 1;
+        let mut slot = hash(name) as usize & mask;
+        loop {
+            match self.seen[slot] {
+                NONE => return Err(slot),
+                start if self.get(start) == name => return Ok(start),
+                _ => slot = (slot + 1) & mask,
+            }
+        }
+    }
+
+    /// Doubles the set, hashing the stored names again.
+    fn grow(&mut self) {
+        let size = (self.seen.len() * 2).max(1024);
+        let old = std::mem::replace(&mut self.seen, vec![NONE; size]);
+        for start in old.into_iter().filter(|start| *start != NONE) {
+            let Err(slot) = self.find(self.get(start)) else {
+                unreachable!("stored names are distinct");
+            };
+            self.seen[slot] = start;
+        }
+    }
+
+    fn shrink_to_fit(&mut self) {
         self.bytes.shrink_to_fit();
     }
 
-    /// Keeps only the first name, the root's.
+    /// Keeps only the first name, the root's. The root's is a path with `/`, so no entry's name
+    /// can equal it and the set starts empty, keeping its room for the rescan.
     fn keep_root(&mut self) {
         let (len, at) = self.length(0);
         self.bytes.truncate(at + len);
-        self.seen.clear();
+        self.seen.fill(NONE);
+        self.count = 0;
     }
 }
 
@@ -299,24 +328,6 @@ fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
-}
-
-/// A hasher for keys that are a hash already.
-#[derive(Default)]
-struct HashIsKey(u64);
-
-impl std::hash::Hasher for HashIsKey {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("only u64 keys")
-    }
-
-    fn write_u64(&mut self, key: u64) {
-        self.0 = key;
-    }
 }
 
 /// Identifies the blocks several paths share: a hard-linked file by inode, or full APFS clones by
@@ -901,7 +912,7 @@ impl Tree {
         self.matched
             .retain(|id| !nodes[id.index as usize].removed());
         self.nodes.shrink_to_fit();
-        self.names.settle();
+        self.names.shrink_to_fit();
         self.groups.shrink_to_fit();
         self.matched.shrink_to_fit();
     }
