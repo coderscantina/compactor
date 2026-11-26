@@ -61,3 +61,20 @@ Also: `only_backup_snapshots_count` and an APFS disk image with a blocked folder
 ## Follow-up: scan footprint
 
 Commit `1415168`, by a delegated agent, keeps one indexed group per inode or clone id and tracks each group's paths in fields that file nodes leave unused. Medians of three alternating runs: `~/Development` 79.1 to 70.7 heap bytes per entry, full scan 7.375 to 7.371 s, 5,000 rescans of one file 762 to 29 ms; capacity unchanged (52.3 bytes, 2.65 s). Totals equal `4b7bc0b` on both trees. Checked again after the merge: one run on `~/Development` gave 70.7 bytes per entry in 7.56 s.
+
+## Follow-up: a 40-byte node, names stored once, a kept list of largest files
+
+Branch `perf/footprint-2`, commits `bbe4231` and `1ef9ca6`, measured by a separate agent against `bc6dd8f`, medians of 3 alternating runs, load average 12 to 24.
+
+| Tree | Wall time | Heap per entry | Footprint |
+| --- | --- | --- | --- |
+| Capacity, 1,001,010 entries | 2.608 → 2.588 s | 52.3 → 40.3 B | 58.0 → 46.9 MB |
+| `~/Development`, 1,699,307 entries | 8.600 → 9.006 s | 70.9 → 53.1 B | 125.5 → 123.1 MB |
+
+- Totals equal on both trees.
+- The node is 40 bytes: kind, state and the removed flag share a byte, names carry their length in the name buffer, and sizes pack into 48 bits with a side table for entries past 256 TiB (`sizes_past_48_bits_stay_exact`).
+- Names repeat once: 18 bytes of names per entry on `~/Development` hold 6.6 unique. The lookup is an open-addressing set of `u32` starts kept for the tree's life. A first version used a `HashMap` dropped after each job; macOS kept its freed blocks ("Malloc Large (empty)" in `vmmap`, 25.6 against 17.1 MB), so footprint rose 6 MB over `main`. `malloc_zone_pressure_relief` freed nothing on macOS 27.2.
+- `largest_files(1000)` reads a list the tree keeps while entries arrive: 62.5 to 68.1 ms per call on `~/Development` before, 0.046 to 0.048 ms after. After a removal it falls back to the full pass until the job ends.
+- Wall time on `~/Development` was slower in two of three pairs, within the run spread of 8.2 to 10.7 s under load. A name lookup per entry runs under the tree's write lock, so a small cost is possible; not settled on this machine.
+- The clone flag on `$HOME` (684 blocked folders): 32.9 s with it, 30.0 s without, runs between 29 and 37 s. Without it the total is 16.4 GB higher, because clones count at every path. Kept.
+- The bench's "of which names" is the raw name length, not what the buffer stores.

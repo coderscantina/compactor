@@ -21,5 +21,5 @@ pub use builder::TreeBuilder;
 pub use rules::{Rule, RuleSet, RulesError};
 pub use scan::{Event, JobId, Outcome, Scan, ScanOptions};
 pub use source::{DirSource, RawEntry, plain_name, read_dir_at};
-pub use tree::{Entry, EntryId, Kind, RuleId, SizeMode, Sizes, State, Tree};
+pub use tree::{Entry, EntryId, Kind, RuleId, SizeMode, Sizes, State, TOP_FILES, Tree};
 pub use volume::Volume;
