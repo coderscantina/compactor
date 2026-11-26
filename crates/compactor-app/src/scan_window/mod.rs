@@ -56,6 +56,7 @@ use gpui_component::{Root, WindowExt};
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};
 use crate::basket::OpenTrash;
+use crate::platform::volumes::{self, MountedVolume};
 use crate::reclaimable::{self, Reclaimable};
 use crate::theme::{self, BASKET_WIDTH, ROW_HEIGHT, TITLE_BAR_HEIGHT};
 use basket_slot::BasketSlot;
@@ -103,10 +104,12 @@ pub fn open(path: &Path, cx: &mut App) -> io::Result<()> {
     Ok(())
 }
 
-/// The root's name as the header and the window title show it: the folder's name, or the path
-/// for `/`.
-fn target_name(tree: &Tree) -> SharedString {
-    let root = tree.path(tree.root()).unwrap_or_default();
+/// The root's name as the header and the window title show it: a volume's name as Finder shows
+/// it, so `/` reads "Macintosh HD", otherwise the folder's name, or the path when it has none.
+fn root_label(root: &Path, volumes: &[MountedVolume]) -> SharedString {
+    if let Some(volume) = volumes.iter().find(|volume| volume.mount_point == root) {
+        return volume.name.clone().into();
+    }
     root.file_name()
         .map_or_else(
             || root.display().to_string(),
@@ -115,8 +118,15 @@ fn target_name(tree: &Tree) -> SharedString {
         .into()
 }
 
+fn target_name(tree: &Tree) -> SharedString {
+    let root = tree.path(tree.root()).unwrap_or_default();
+    root_label(&root, &volumes::mounted())
+}
+
 pub struct ScanWindow {
     scan: Scan,
+    /// The root's name for the breadcrumb, read once: it asks the system for the volumes.
+    root_name: SharedString,
     navigator: Navigator,
     /// Running jobs and what each rescans.
     jobs: HashMap<JobId, EntryId>,
@@ -184,8 +194,10 @@ impl ScanWindow {
             theme::system_changed(window.appearance(), cx);
         });
         theme::system_changed(window.appearance(), cx);
+        let root_name = target_name(&scan.read());
         let mut this = ScanWindow {
             scan,
+            root_name,
             navigator,
             jobs: HashMap::from([(job, root)]),
             full_scan: Some(job),
@@ -685,5 +697,40 @@ impl Render for ScanWindow {
             .children(overlay::render(self, window, cx))
             .children(keys::render(self, window, cx))
             .children(columns::drag_layer(self, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(name: &str, mount_point: &str) -> MountedVolume {
+        MountedVolume {
+            name: name.into(),
+            mount_point: mount_point.into(),
+            capacity: 0,
+            free: 0,
+            internal: true,
+        }
+    }
+
+    #[test]
+    fn a_volume_root_is_labelled_with_the_volume_name() {
+        let volumes = [
+            volume("Macintosh HD", "/"),
+            volume("Backup", "/Volumes/Backup"),
+        ];
+        assert_eq!(root_label(Path::new("/"), &volumes), "Macintosh HD");
+        assert_eq!(root_label(Path::new("/Volumes/Backup"), &volumes), "Backup");
+    }
+
+    #[test]
+    fn a_folder_root_keeps_its_own_name() {
+        let volumes = [volume("Macintosh HD", "/")];
+        assert_eq!(
+            root_label(Path::new("/Users/me/Projects"), &volumes),
+            "Projects"
+        );
+        assert_eq!(root_label(Path::new("/"), &[]), "/");
     }
 }

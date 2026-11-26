@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 
-use super::{Row, ScanWindow, target_name};
+use super::{Row, ScanWindow};
 use crate::format;
 use crate::theme::{self, Palette, TEXT_BASE, TEXT_SM, TITLE_BAR_HEIGHT, TRAFFIC_LIGHTS};
 use crate::ui;
@@ -87,7 +87,7 @@ fn segments(this: &ScanWindow, tree: &Tree) -> Vec<Segment> {
     while let Some(id) = next {
         let Some(entry) = tree.entry(id) else { break };
         let name = if id == tree.root() {
-            target_name(tree)
+            this.root_name.clone()
         } else {
             entry.name().to_string_lossy().into_owned().into()
         };
