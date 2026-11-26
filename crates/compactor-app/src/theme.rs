@@ -303,6 +303,7 @@ pub fn init(appearance: WindowAppearance, cx: &mut App) {
     cx.text_system()
         .add_fonts(fonts)
         .expect("the embedded fonts load");
+    // Also binds gpui-component's `Input` keys. They stay inert: our field's context is `TextField`.
     gpui_component::init(cx);
     cx.set_global(Theme {
         appearance: Appearance::System,
