@@ -4,8 +4,9 @@ Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.2
 
 ## Branches
 
-- `main`: local, ahead of `origin/main` by milestone 10 and the scan footprint work (`422cd7b`). Not pushed. The release of these changes follows on 2026-11-27.
-- No other branches or worktrees.
+- `main`: local, ahead of `origin/main` by milestone 10 and the scan footprint work (`bc6dd8f`). Not pushed. The release of these changes follows on 2026-11-27.
+- `perf/footprint-2`: from `main`, two commits (`bbe4231`, `1ef9ca6`) and this status: a 40-byte node, names stored once, a kept list of largest files. Heap per entry 52.3 → 40.3 on the capacity fixture and 70.9 → 53.1 on `~/Development`, footprint lower on both, totals equal. Checks pass. Waits for Mike's go to merge into `main`.
+- No worktrees.
 
 ## Outside this repo
 
@@ -31,7 +32,7 @@ Nothing.
 
 ## Known findings
 
-- Milestone 10 costs about 10% scan time and 12 bytes per entry (about 4 after the scan footprint work) on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
+- Milestone 10 costs about 10% scan time and 12 bytes per entry (about 4 after the scan footprint work); heap per entry is below `main` before milestone 10 since `perf/footprint-2` on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
 - On FAT32 through FSKit, space on disk reads 512 bytes for a 300 KB file. Same on `main`.
 - "Delete from the Trash" fails without Full Disk Access ("Operation not permitted").
 - The root helper row in settings was only seen as "Not part of this build"; a build with the helper may render it taller.

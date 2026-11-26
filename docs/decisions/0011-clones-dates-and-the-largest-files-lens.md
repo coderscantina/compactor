@@ -17,7 +17,7 @@ The scan also stored no dates, so nothing could say which folders are stale or w
 ## Choice
 
 - A file whose blocks are all shared with another file (`EF_SHARES_ALL_BLOCKS`) is grouped by its clone id and counted once per scan, at the first path reached, like hard links. Its other paths show zero with a "cloned" note. Partly shared clones still count in full: the read can't say how much they share.
-- Every entry stores its modification time as 32-bit seconds. A directory carries the newest time of anything below it. The node stays 48 bytes.
+- Every entry stores its modification time as 32-bit seconds. A directory carries the newest time of anything below it. The node stays 48 bytes, and 40 since the follow-up in the [evidence](../evidence/m10-insight-and-rules.md#follow-up-a-40-byte-node-names-stored-once-a-kept-list-of-largest-files).
 - A largest files lens (Cmd+Shift+L) lists the 1,000 largest files outside reclaimable matches, with their age and a filter for older than 30 days, 90 days or a year. Its items go to the Trash like any mark.
 - The reclaimable lens shows when each folder last changed, and the basket preview flags items changed in the last 7 days and files that share blocks with files outside the basket.
 - The Apply result shows the volume's free space as measured before and after.
