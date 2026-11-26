@@ -53,6 +53,7 @@ actions!(
         CloseWindow,
         Quit,
         OpenSettings,
+        AboutCompactor,
     ]
 );
 
@@ -466,6 +467,13 @@ pub const KEY_MAP: &[Binding] = &[
         keys: &["cmd-,"],
         context: None,
         label: "Settings",
+        hint: None,
+    },
+    Binding {
+        action: new::<AboutCompactor>,
+        keys: &[],
+        context: None,
+        label: "About Compactor",
         hint: None,
     },
     Binding {

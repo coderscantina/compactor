@@ -14,11 +14,11 @@
 //!   point of the window; `drag` is a move with the button held, `clicks` the click count.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
 //! - `accent orange|amber|emerald|cyan`: sets the accent for this run, without saving it.
-//! - `picker`, `settings`: shows that window and answers with its id.
+//! - `picker`, `settings`, `about`: shows that window and answers with its id.
 //! - `scan <path>`: scans a folder as the picker does, or brings its window forward.
 //! - `state <id>`: the scan window's columns and their widths, focus, size mode, running jobs,
 //!   whether the keys card is open and the selection, the open overlay with its text and
-//!   results, the column filter and find's latency; or the picker's or the settings window's
+//!   results, the column filter and find's latency; or the picker's, the settings window's or the about window's
 //!   state.
 //! - `basket <id>`: the basket's count, total, permanent switch, preview stage and items.
 //! - `screenshot <id> <path.png>`: saves the window as a PNG with `screencapture`.
@@ -46,6 +46,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::about::About;
 use crate::picker::Picker;
 use crate::scan_window::ScanWindow;
 use crate::settings::Settings;
@@ -196,6 +197,10 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
         ["settings"] => {
             crate::settings::show(cx);
             window_id::<Settings>(cx)
+        }
+        ["about"] => {
+            crate::about::show(cx);
+            window_id::<About>(cx)
         }
         ["scan", path @ ..] => crate::scan(Path::new(&path.join(" ")), cx)
             .map(|()| String::new())
@@ -369,7 +374,7 @@ fn scan_window(window: &mut Window, cx: &mut App) -> Result<gpui::Entity<ScanWin
     Ok(view)
 }
 
-/// The state of whichever window this is: a scan window, the picker or the settings.
+/// The state of whichever window this is: a scan window, the picker, settings or about window.
 fn window_state(window: &mut Window, cx: &mut App) -> Reply {
     let root = window
         .root::<Root>()
@@ -382,8 +387,11 @@ fn window_state(window: &mut Window, cx: &mut App) -> Reply {
     if let Ok(picker) = view.clone().downcast::<Picker>() {
         return Ok(picker.read(cx).describe(window, cx));
     }
-    if let Ok(settings) = view.downcast::<Settings>() {
+    if let Ok(settings) = view.clone().downcast::<Settings>() {
         return Ok(settings.read(cx).describe(window, cx));
+    }
+    if let Ok(about) = view.downcast::<About>() {
+        return Ok(about.read(cx).describe(cx));
     }
     Err("no state for this window".into())
 }

@@ -4,6 +4,7 @@
 //! Built with the `control` feature and run with `COMPACTOR_CONTROL=1`, the app also takes
 //! requests on a socket, see `control`. Builds that ship leave the feature off.
 
+pub mod about;
 pub mod access_hint;
 pub mod actions;
 pub mod basket;
@@ -33,7 +34,8 @@ use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions};
 use gpui_component::Root;
 
 use actions::{
-    ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowPicker, ToggleSizeMode,
+    AboutCompactor, ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowPicker,
+    ToggleSizeMode,
 };
 use scan_window::ScanWindow;
 
@@ -52,6 +54,7 @@ pub fn run(folders: Vec<PathBuf>) {
             actions::bind(cx);
             picker::bind(cx);
             settings::bind(cx);
+            about::bind(cx);
             basket::init(cx);
             helper_client::init(cx);
             update_check::start(cx);
@@ -60,6 +63,7 @@ pub fn run(folders: Vec<PathBuf>) {
             cx.on_action(|_: &ChooseFolder, cx| choose_folder(cx));
             cx.on_action(|_: &ShowPicker, cx| picker::show(cx));
             cx.on_action(|_: &OpenSettings, cx| settings::show(cx));
+            cx.on_action(|_: &AboutCompactor, cx| about::show(cx));
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -95,6 +99,8 @@ pub fn run(folders: Vec<PathBuf>) {
 fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Compactor").items([
+            MenuItem::action("About Compactor", AboutCompactor),
+            MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::action("Quit Compactor", Quit),

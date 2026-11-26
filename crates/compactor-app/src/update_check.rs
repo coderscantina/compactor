@@ -19,7 +19,7 @@ use gpui::{
 use crate::prefs;
 use crate::theme::{Palette, TEXT_SM};
 
-const REPO: &str = "https://github.com/coderscantina/compactor";
+pub(crate) const REPO: &str = "https://github.com/coderscantina/compactor";
 const LATEST: &str = "https://api.github.com/repos/coderscantina/compactor/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
