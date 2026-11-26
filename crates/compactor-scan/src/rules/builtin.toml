@@ -86,3 +86,99 @@ match = ".venv"
 label   = "Composer vendor"
 match   = "vendor"
 sibling = "composer.json"
+
+# `svelte-kit sync` and the next dev or build run generate it again.
+[[rule]]
+label   = "SvelteKit output"
+match   = ".svelte-kit"
+sibling = "package.json"
+
+# Astro regenerates its types and content cache on the next dev or build run.
+[[rule]]
+label   = "Astro cache"
+match   = ".astro"
+sibling = "package.json"
+
+# The Angular CLI's build cache, refilled on the next build.
+[[rule]]
+label   = "Angular cache"
+match   = ".angular"
+sibling = "package.json"
+
+# Turborepo's local task cache. Tasks run again and refill it.
+[[rule]]
+label   = "Turborepo cache"
+match   = ".turbo"
+sibling = "package.json"
+
+# Parcel rebuilds its cache on the next build.
+[[rule]]
+label   = "Parcel cache"
+match   = ".parcel-cache"
+sibling = "package.json"
+
+# Nuxt and Nitro build output, written again by `nuxt build`.
+[[rule]]
+label   = "Nuxt output"
+match   = ".output"
+sibling = "package.json"
+
+# `dart pub get` or `flutter pub get` writes it again.
+[[rule]]
+label   = "Dart tool cache"
+match   = ".dart_tool"
+sibling = "pubspec.yaml"
+
+# Swift Package Manager's build folder and checkouts, restored by `swift build`.
+[[rule]]
+label   = "Swift build output"
+match   = ".build"
+sibling = "Package.swift"
+
+# `pod install` restores it from Podfile.lock.
+[[rule]]
+label   = "CocoaPods pods"
+match   = "Pods"
+sibling = "Podfile"
+
+# Zig's build cache, refilled by `zig build`.
+[[rule]]
+label   = "Zig cache"
+match   = ".zig-cache"
+sibling = "build.zig"
+
+# Zig's install prefix, written again by `zig build`.
+[[rule]]
+label   = "Zig build output"
+match   = "zig-out"
+sibling = "build.zig"
+
+# pytest rewrites its cache on the next run, losing only the last-failed list.
+[[rule]]
+label = "pytest cache"
+match = ".pytest_cache"
+
+# mypy rebuilds its incremental cache on the next run.
+[[rule]]
+label = "mypy cache"
+match = ".mypy_cache"
+
+# Ruff rebuilds its cache on the next run.
+[[rule]]
+label = "Ruff cache"
+match = ".ruff_cache"
+
+# pip downloads wheels again when an install needs them.
+[[rule]]
+label = "pip cache"
+match = "~/Library/Caches/pip"
+
+# uv downloads packages again on the next install.
+[[rule]]
+label = "uv cache"
+match = "~/.cache/uv"
+
+# CocoaPods downloads pod sources again on the next `pod install`.
+[[rule]]
+label = "CocoaPods cache"
+match = "~/Library/Caches/CocoaPods"

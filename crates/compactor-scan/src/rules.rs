@@ -15,6 +15,10 @@ use toml_edit::{Document, Item, Table};
 use crate::tree::RuleId;
 
 const BUILTIN: &str = include_str!("rules/builtin.toml");
+/// The file that marks a cache directory, see <https://bford.info/cachedir/>.
+pub const CACHE_TAG: &str = "CACHEDIR.TAG";
+/// The bytes a valid [`CACHE_TAG`] starts with.
+pub const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// One rule as the user sees it in the rules list.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -26,6 +30,11 @@ pub struct Rule {
     /// A name that must exist next to the match.
     pub sibling: Option<String>,
     pub built_in: bool,
+    /// The built-in rule that matches any directory holding a valid [`CACHE_TAG`]. Its pattern
+    /// is the file's name.
+    pub cache_tag: bool,
+    /// `false` for a built-in rule a `[[disable]]` entry switched off.
+    pub enabled: bool,
 }
 
 /// A rules file that can't be used. `line` is 1-based and absent for errors without a position,
@@ -54,6 +63,7 @@ pub struct RuleSet {
     /// Rules by exact name, and `~/` paths by their last component, in priority order.
     by_name: HashMap<Box<str>, Vec<Candidate>>,
     globs: Vec<(Box<str>, Candidate)>,
+    cache_tag: Option<RuleId>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +79,13 @@ struct Parsed {
     label: String,
     pattern: String,
     sibling: Option<String>,
+}
+
+/// A rules file as parsed: its `[[rule]]` and its `[[disable]]` entries, with their lines.
+#[derive(Default)]
+struct File {
+    rules: Vec<(usize, Parsed)>,
+    disable: Vec<(usize, Parsed)>,
 }
 
 impl RuleSet {
@@ -94,13 +111,33 @@ impl RuleSet {
     /// Builds a set for an explicit home directory and optional user rules text.
     pub fn new(home: &Path, user: Option<&str>) -> Result<RuleSet, RulesError> {
         let mut rules: Vec<Rule> = Vec::new();
-        let builtin = parse(BUILTIN)?;
-        add(&mut rules, builtin, true)?;
+        add(&mut rules, parse(BUILTIN)?.rules, true)?;
+        add(
+            &mut rules,
+            vec![(
+                0,
+                Parsed {
+                    label: "Tagged cache".into(),
+                    pattern: CACHE_TAG.into(),
+                    sibling: None,
+                },
+            )],
+            true,
+        )?;
+        if let Some(rule) = rules.last_mut() {
+            rule.cache_tag = true;
+        }
         if let Some(text) = user {
-            add(&mut rules, parse(text)?, false)?;
+            let file = parse(text)?;
+            add(&mut rules, file.rules, false)?;
+            disable(&mut rules, file.disable)?;
         }
 
         let mut set = RuleSet {
+            cache_tag: rules
+                .iter()
+                .find(|rule| rule.cache_tag && rule.enabled)
+                .map(|rule| rule.id),
             rules,
             by_name: HashMap::new(),
             globs: Vec::new(),
@@ -110,7 +147,8 @@ impl RuleSet {
             .rules
             .iter()
             .filter(|r| !r.built_in)
-            .chain(set.rules.iter().filter(|r| r.built_in));
+            .chain(set.rules.iter().filter(|r| r.built_in))
+            .filter(|r| r.enabled && !r.cache_tag);
         for rule in user_first {
             let sibling = rule.sibling.as_deref().map(Box::from);
             if let Some(rest) = rule.pattern.strip_prefix("~/") {
@@ -160,6 +198,12 @@ impl RuleSet {
 
     pub fn label(&self, id: RuleId) -> Option<&str> {
         self.rule(id).map(|rule| rule.label.as_str())
+    }
+
+    /// The rule for directories that hold a valid [`CACHE_TAG`], unless it is switched off. A
+    /// rule that matches the directory by name wins over it.
+    pub fn cache_tag(&self) -> Option<RuleId> {
+        self.cache_tag
     }
 
     /// The rule that marks the directory `name` in the directory `parent` as reclaimable, if any.
@@ -235,13 +279,37 @@ fn add(
             pattern: p.pattern,
             sibling: p.sibling,
             built_in,
+            cache_tag: false,
+            enabled: true,
         });
     }
     Ok(())
 }
 
-/// Parses a rules file into rules with the line each starts on.
-fn parse(text: &str) -> Result<Vec<(usize, Parsed)>, RulesError> {
+/// Switches off the built-in rules the `[[disable]]` entries name by match and sibling.
+fn disable(rules: &mut [Rule], entries: Vec<(usize, Parsed)>) -> Result<(), RulesError> {
+    for (line, p) in entries {
+        let rule = rules
+            .iter_mut()
+            .find(|r| r.built_in && r.pattern == p.pattern && r.sibling == p.sibling)
+            .ok_or_else(|| RulesError {
+                line: Some(line),
+                message: format!(
+                    "no built-in rule has match `{}`{}",
+                    p.pattern,
+                    p.sibling
+                        .as_deref()
+                        .map(|s| format!(" and sibling `{s}`"))
+                        .unwrap_or_default()
+                ),
+            })?;
+        rule.enabled = false;
+    }
+    Ok(())
+}
+
+/// Parses a rules file into rules and disable entries with the line each starts on.
+fn parse(text: &str) -> Result<File, RulesError> {
     let line_of = |offset: usize| text[..offset.min(text.len())].matches('\n').count() + 1;
     let error = |offset: Option<usize>, message: String| RulesError {
         line: offset.map(line_of),
@@ -251,34 +319,46 @@ fn parse(text: &str) -> Result<Vec<(usize, Parsed)>, RulesError> {
     let doc = Document::parse(text)
         .map_err(|e| error(e.span().map(|s| s.start), e.message().to_string()))?;
 
-    let mut out = Vec::new();
+    let mut out = File::default();
     for (key, item) in doc.as_table() {
         let key_at = doc
             .as_table()
             .key(key)
             .and_then(|k| k.span())
             .map(|s| s.start);
-        if key != "rule" {
+        let (list, disabling) = match key {
+            "rule" => (&mut out.rules, false),
+            "disable" => (&mut out.disable, true),
+            _ => {
+                return Err(error(
+                    key_at,
+                    format!(
+                        "unknown key `{key}`, rules go in [[rule]] tables and switched off built-in rules in [[disable]]"
+                    ),
+                ));
+            }
+        };
+        let Some(tables) = item.as_array_of_tables() else {
             return Err(error(
                 key_at,
-                format!("unknown key `{key}`, rules go in [[rule]] tables"),
+                format!("`{key}` must be written as [[{key}]]"),
             ));
-        }
-        let Some(tables) = item.as_array_of_tables() else {
-            return Err(error(key_at, "`rule` must be written as [[rule]]".into()));
         };
         for table in tables {
             let at = table.span().map(|s| s.start);
-            out.push((at.map_or(0, line_of), parse_rule(table, &error, at)?));
+            let parsed = parse_rule(table, &error, at, disabling)?;
+            list.push((at.map_or(0, line_of), parsed));
         }
     }
     Ok(out)
 }
 
+/// Parses one `[[rule]]`, or with `disabling` one `[[disable]]`, which has no label.
 fn parse_rule(
     table: &Table,
     error: &impl Fn(Option<usize>, String) -> RulesError,
     at: Option<usize>,
+    disabling: bool,
 ) -> Result<Parsed, RulesError> {
     let string = |key: &str, item: &Item| -> Result<String, RulesError> {
         item.as_str().map(str::to_owned).ok_or_else(|| {
@@ -292,22 +372,26 @@ fn parse_rule(
     let (mut label, mut pattern, mut sibling) = (None, None, None);
     for (key, item) in table {
         match key {
-            "label" => label = Some(string(key, item)?),
+            "label" if !disabling => label = Some(string(key, item)?),
             "match" => pattern = Some((string(key, item)?, item.span().map(|s| s.start))),
             "sibling" => sibling = Some((string(key, item)?, item.span().map(|s| s.start))),
             _ => {
                 let key_at = table.key(key).and_then(|k| k.span()).map(|s| s.start);
-                return Err(error(
-                    key_at,
-                    format!("unknown key `{key}`, a rule has `label`, `match` and `sibling`"),
-                ));
+                let keys = if disabling {
+                    "a [[disable]] entry has `match` and `sibling`"
+                } else {
+                    "a rule has `label`, `match` and `sibling`"
+                };
+                return Err(error(key_at, format!("unknown key `{key}`, {keys}")));
             }
         }
     }
 
-    let label = label
-        .filter(|l| !l.is_empty())
-        .ok_or_else(|| error(at, "rule is missing `label`".into()))?;
+    let label = match label.filter(|l| !l.is_empty()) {
+        Some(label) => label,
+        None if disabling => String::new(),
+        None => return Err(error(at, "rule is missing `label`".into())),
+    };
     let (pattern, pattern_at) =
         pattern.ok_or_else(|| error(at, "rule is missing `match`".into()))?;
     check_pattern(&pattern).map_err(|m| error(pattern_at, m))?;

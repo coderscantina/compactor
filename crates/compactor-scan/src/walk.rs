@@ -14,7 +14,7 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use crate::attr::{self, BulkReader, Listing};
-use crate::rules::RuleSet;
+use crate::rules::{CACHE_TAG, CACHE_TAG_SIGNATURE, RuleSet};
 use crate::scan::{Outcome, PROGRESS_INTERVAL, ScanOptions, read, write};
 use crate::tree::{EntryId, Kind, State, Tree};
 use crate::volume::Volume;
@@ -303,9 +303,8 @@ impl Walk<'_> {
                 }
             }
         }
-        if !work.in_match
-            && let Some(rules) = &self.options.rules
-        {
+        let in_match = work.in_match || self.cache_tagged(work, listing, chunked);
+        if !in_match && let Some(rules) = &self.options.rules {
             self.match_rules(rules, work, listing, chunked);
         }
         walk.clear();
@@ -320,12 +319,42 @@ impl Walk<'_> {
                 Work {
                     dir,
                     path: work.path.join(OsStr::from_bytes(name)),
-                    in_match: work.in_match || meta.rule.is_some(),
+                    in_match: in_match || meta.rule.is_some(),
                 }
             }));
             drop(queue);
             self.ready.notify_all();
         }
+        true
+    }
+
+    /// Whether the directory being read is tagged as a cache: it isn't the root, holds a valid
+    /// `CACHEDIR.TAG` and isn't matched already. The tag is looked for in the first chunk only; a
+    /// later chunk asks the tree whether the first one tagged it.
+    fn cache_tagged(&self, work: &Work, listing: &Listing, chunked: bool) -> bool {
+        if work.in_match || work.dir == self.root {
+            return false;
+        }
+        if chunked {
+            return read(self.tree)
+                .entry(work.dir)
+                .is_some_and(|entry| entry.rule().is_some());
+        }
+        let Some(rule) = self
+            .options
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.cache_tag())
+        else {
+            return false;
+        };
+        let holds_tag = listing
+            .iter()
+            .any(|(name, meta)| meta.kind == Kind::File && name == CACHE_TAG.as_bytes());
+        if !holds_tag || !valid_cache_tag(&work.path.join(CACHE_TAG)) {
+            return false;
+        }
+        write(self.tree).tag(work.dir, rule);
         true
     }
 
@@ -360,6 +389,20 @@ impl Walk<'_> {
             self.job_thread.unpark();
         }
     }
+}
+
+/// Whether the file starts with the cache tag signature. Symlinks aren't followed.
+fn valid_cache_tag(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut start = [0u8; CACHE_TAG_SIGNATURE.len()];
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == CACHE_TAG_SIGNATURE)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

@@ -20,6 +20,10 @@ fn set(user: &str) -> RuleSet {
     RuleSet::new(Path::new(HOME), Some(user)).unwrap()
 }
 
+fn builtin_count() -> usize {
+    RuleSet::builtin().rules().len()
+}
+
 fn err(user: &str) -> RulesError {
     RuleSet::new(Path::new(HOME), Some(user)).unwrap_err()
 }
@@ -33,10 +37,34 @@ fn label<'a>(set: &'a RuleSet, name: &str, siblings: &[&str]) -> Option<&'a str>
 #[test]
 fn builtin_list_parses_and_every_rule_is_built_in() {
     let set = RuleSet::builtin();
-    assert_eq!(set.rules().len(), 16);
-    assert!(set.rules().iter().all(|r| r.built_in));
+    assert_eq!(set.rules().len(), 34);
+    assert!(set.rules().iter().all(|r| r.built_in && r.enabled));
     let ids: Vec<_> = set.rules().iter().map(|r| r.id.0.get() as usize).collect();
-    assert_eq!(ids, (1..=16).collect::<Vec<_>>());
+    assert_eq!(ids, (1..=34).collect::<Vec<_>>());
+    let tag = set.rules().last().unwrap();
+    assert!(tag.cache_tag && tag.pattern == "CACHEDIR.TAG");
+    assert_eq!(set.cache_tag(), Some(tag.id));
+}
+
+#[test]
+fn disable_switches_off_a_builtin_by_match_and_sibling() {
+    let set = set(
+        "[[disable]]\nmatch = \"vendor\"\nsibling = \"composer.json\"\n\n[[disable]]\nmatch = \"CACHEDIR.TAG\"\n",
+    );
+    assert_eq!(label(&set, "vendor", &["composer.json"]), None);
+    assert_eq!(set.cache_tag(), None);
+    let vendor = set.rules().iter().find(|r| r.pattern == "vendor").unwrap();
+    assert!(!vendor.enabled);
+    assert_eq!(
+        label(&set, "target", &["Cargo.toml"]),
+        Some("Rust build output")
+    );
+
+    let e = err("[[rule]]\nlabel = \"a\"\nmatch = \"a\"\n\n[[disable]]\nmatch = \"vendor\"\n");
+    assert_eq!(e.line, Some(5));
+    assert!(e.message.contains("no built-in rule"), "{e}");
+    let e = err("[[disable]]\nlabel = \"x\"\nmatch = \"vendor\"\n");
+    assert!(e.message.contains("unknown key `label`"), "{e}");
 }
 
 #[test]
@@ -90,7 +118,7 @@ fn builtin_paths_match_only_under_home() {
 #[test]
 fn contract_example_matches() {
     let set = set(CONTRACT_EXAMPLE);
-    assert_eq!(set.rules().len(), 17);
+    assert_eq!(set.rules().len(), builtin_count() + 1);
     assert_eq!(label(&set, ".nuxt", &["package.json"]), Some("Nuxt cache"));
     assert_eq!(
         label(&set, "target", &["Cargo.toml"]),
@@ -102,7 +130,7 @@ fn contract_example_matches() {
 fn user_rule_with_same_match_and_sibling_replaces_the_label() {
     let set =
         set("[[rule]]\nlabel = \"Cargo output\"\nmatch = \"target\"\nsibling = \"Cargo.toml\"\n");
-    assert_eq!(set.rules().len(), 16);
+    assert_eq!(set.rules().len(), builtin_count());
     assert_eq!(label(&set, "target", &["Cargo.toml"]), Some("Cargo output"));
     let rule = set.rules().iter().find(|r| r.pattern == "target").unwrap();
     assert!(rule.built_in);
@@ -112,7 +140,7 @@ fn user_rule_with_same_match_and_sibling_replaces_the_label() {
 fn same_match_with_another_sibling_is_added() {
     let set =
         set("[[rule]]\nlabel = \"Maven output\"\nmatch = \"target\"\nsibling = \"pom.xml\"\n");
-    assert_eq!(set.rules().len(), 17);
+    assert_eq!(set.rules().len(), builtin_count() + 1);
     assert_eq!(label(&set, "target", &["pom.xml"]), Some("Maven output"));
     assert_eq!(
         label(&set, "target", &["Cargo.toml"]),
@@ -159,7 +187,7 @@ fn user_path_rule_matches_one_directory() {
 fn missing_file_gives_the_builtin_set() {
     let dir = tempfile::tempdir().unwrap();
     let set = RuleSet::load(&dir.path().join("rules.toml")).unwrap();
-    assert_eq!(set.rules().len(), 16);
+    assert_eq!(set.rules().len(), builtin_count());
 }
 
 #[test]
@@ -167,7 +195,10 @@ fn load_reads_the_file_and_reports_its_errors() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("rules.toml");
     std::fs::write(&file, CONTRACT_EXAMPLE).unwrap();
-    assert_eq!(RuleSet::load(&file).unwrap().rules().len(), 17);
+    assert_eq!(
+        RuleSet::load(&file).unwrap().rules().len(),
+        builtin_count() + 1
+    );
     std::fs::write(&file, "[[rule]]\nlabel = \"x\"\n").unwrap();
     assert_eq!(RuleSet::load(&file).unwrap_err().line, Some(1));
 }

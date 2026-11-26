@@ -124,6 +124,34 @@ fn matches_need_their_sibling_and_none_nest() {
 }
 
 #[test]
+fn a_valid_cache_tag_marks_its_directory_unless_a_name_rule_matched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n# a cache\n";
+    for path in [
+        "tool/cache/CACHEDIR.TAG",
+        "rust/target/CACHEDIR.TAG",
+        "CACHEDIR.TAG",
+    ] {
+        write(&root.join(path), 0);
+        fs::write(root.join(path), tag).unwrap();
+    }
+    write(&root.join("tool/cache/blob"), 100);
+    write(&root.join("tool/cache/pkg/package.json"), 10);
+    write(&root.join("tool/cache/pkg/node_modules/x.js"), 10);
+    write(&root.join("rust/Cargo.toml"), 10);
+    write(&root.join("bad/CACHEDIR.TAG"), 43);
+    let (scan, _) = scan(root, RuleSet::new(&root.join("home"), None).unwrap());
+    assert_eq!(
+        tagged(&scan.read(), root),
+        expected(&[
+            ("rust/target", "Rust build output"),
+            ("tool/cache", "Tagged cache"),
+        ])
+    );
+}
+
+#[test]
 fn a_home_path_rule_matches_that_one_directory() {
     let dir = tempfile::tempdir().unwrap();
     write(&dir.path().join("home/.cache/tool/blob"), 100);

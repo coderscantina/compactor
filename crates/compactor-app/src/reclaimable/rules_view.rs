@@ -61,10 +61,14 @@ pub(super) fn render(
     };
     let rules = this.reclaimable.rules();
     let user = rules.rules().iter().filter(|rule| !rule.built_in).count();
-    let summary = match user {
-        0 => format!("{} built in", rules.rules().len()),
-        n => format!("{} built in, {n} yours", rules.rules().len() - n),
-    };
+    let off = rules.rules().iter().filter(|rule| !rule.enabled).count();
+    let mut summary = format!("{} built in", rules.rules().len() - user);
+    if off > 0 {
+        summary.push_str(&format!(", {off} off"));
+    }
+    if user > 0 {
+        summary.push_str(&format!(", {user} yours"));
+    }
     let cell = |width: Option<gpui::DefiniteLength>| {
         let cell = div().min_w_0().truncate();
         match width {
@@ -133,6 +137,21 @@ pub(super) fn render(
         .child(heading("Sibling", None));
 
     let rows = rules.rules().iter().map(|rule| {
+        let ink = if rule.enabled {
+            palette.text
+        } else {
+            palette.faint
+        };
+        let note = match (rule.enabled, rule.built_in) {
+            (false, _) => Some("Off"),
+            (true, false) => Some("Yours"),
+            (true, true) => None,
+        };
+        let pattern = if rule.cache_tag {
+            format!("Holds {}", rule.pattern)
+        } else {
+            rule.pattern.clone()
+        };
         div()
             .mx(px(16.))
             .h(ROW_HEIGHT)
@@ -151,26 +170,22 @@ pub(super) fn render(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(palette.text)
+                            .text_color(ink)
                             .child(rule.label.clone()),
                     )
-                    .when(!rule.built_in, |cell| {
+                    .when_some(note, |cell, note| {
                         cell.child(
                             div()
                                 .flex_none()
                                 .text_size(TEXT_SM)
                                 .text_color(palette.muted)
-                                .child("Yours"),
+                                .child(note),
                         )
                     }),
             )
-            .child(
-                cell(match_w)
-                    .text_color(palette.text)
-                    .child(rule.pattern.clone()),
-            )
+            .child(cell(match_w).text_color(ink).child(pattern))
             .child(match &rule.sibling {
-                Some(sibling) => cell(None).text_color(palette.text).child(sibling.clone()),
+                Some(sibling) => cell(None).text_color(ink).child(sibling.clone()),
                 None => cell(None).text_color(palette.faint).child("–"),
             })
     });
