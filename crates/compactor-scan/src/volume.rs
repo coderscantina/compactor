@@ -43,15 +43,32 @@ impl Volume {
 
 /// The mount point `statfs` reports for `path`.
 fn mount_point(path: &Path) -> io::Result<PathBuf> {
+    let stat = statfs(path)?;
+    // SAFETY: statfs NUL terminates f_mntonname.
+    let name = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) };
+    Ok(PathBuf::from(OsStr::from_bytes(name.to_bytes())))
+}
+
+/// Whether the file system `path` lives on can reach one directory at two paths, as HFS+
+/// directory hard links do. APFS has none, and the scan never leaves the root's volume, so an
+/// APFS scan needs no record of the directories it read. Unknown file systems may.
+pub(crate) fn has_directory_links(path: &Path) -> bool {
+    statfs(path).map_or(true, |stat| {
+        // SAFETY: statfs NUL terminates f_fstypename.
+        let name = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) };
+        name.to_bytes() != b"apfs"
+    })
+}
+
+fn statfs(path: &Path) -> io::Result<libc::statfs> {
     let path = c_path(path)?;
     let mut stat = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: `path` is NUL terminated and `stat` is a valid out pointer.
     if unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: statfs succeeded, so it filled the struct and NUL terminated f_mntonname.
-    let name = unsafe { CStr::from_ptr(stat.assume_init_ref().f_mntonname.as_ptr()) };
-    Ok(PathBuf::from(OsStr::from_bytes(name.to_bytes())))
+    // SAFETY: statfs succeeded, so it filled the struct.
+    Ok(unsafe { stat.assume_init() })
 }
 
 /// Capacity, used and free of the volume mounted at `mount_point`, from `getattrlist`.
@@ -165,6 +182,16 @@ fn important_capacity(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_apfs_rules_out_directory_links() {
+        assert!(
+            !has_directory_links(&std::env::temp_dir()),
+            "the temp folder is on APFS"
+        );
+        assert!(has_directory_links(Path::new("/dev")));
+        assert!(has_directory_links(Path::new("/no/such/path")));
+    }
 
     #[test]
     fn root_volume_has_figures() {

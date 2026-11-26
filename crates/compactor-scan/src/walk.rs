@@ -17,7 +17,7 @@ use crate::attr::{self, BulkReader, Listing};
 use crate::rules::{CACHE_TAG, CACHE_TAG_SIGNATURE, RuleSet};
 use crate::scan::{Outcome, PROGRESS_INTERVAL, ScanOptions, read, write};
 use crate::tree::{EntryId, Kind, State, Tree};
-use crate::volume::Volume;
+use crate::volume::{self, Volume};
 
 /// Directory readers per job. On the reference machine 8 read a home folder 4 to 5 times faster
 /// than 1, and 12, 16 or 24 were no faster.
@@ -80,7 +80,8 @@ pub(crate) fn rescan(
             stop: false,
         }),
         ready: Condvar::new(),
-        visited: Mutex::new(HashSet::from([(meta.dev, meta.ino)])),
+        visited: volume::has_directory_links(&path)
+            .then(|| Mutex::new(HashSet::from([(meta.dev, meta.ino)]))),
         dirty: AtomicBool::new(false),
         running: AtomicUsize::new(0),
         job_thread: thread::current(),
@@ -119,8 +120,9 @@ struct Walk<'a> {
     system: Option<&'a Path>,
     queue: Mutex<Queue>,
     ready: Condvar,
-    /// Directories read in this job by device and inode, so each is read once.
-    visited: Mutex<HashSet<(u64, u64)>>,
+    /// Directories read in this job by device and inode, so each is read once. `None` on APFS,
+    /// which reaches no directory twice: about 40 bytes a directory saved.
+    visited: Option<Mutex<HashSet<(u64, u64)>>>,
     /// The tree changed since the last progress event.
     dirty: AtomicBool,
     running: AtomicUsize,
@@ -291,14 +293,16 @@ impl Walk<'_> {
         }
         let skip_volumes = self.system == Some(work.path.as_path());
         {
-            let mut visited = lock(&self.visited);
+            let mut visited = self.visited.as_ref().map(lock);
             for (name, meta) in listing.iter_mut() {
                 if meta.kind != Kind::Directory || meta.state != State::Ok {
                     continue;
                 }
                 if skip_volumes && name == b"Volumes" {
                     meta.state = State::OtherVolume;
-                } else if !visited.insert((meta.dev, meta.ino)) {
+                } else if let Some(visited) = &mut visited
+                    && !visited.insert((meta.dev, meta.ino))
+                {
                     meta.state = State::Linked;
                 }
             }
