@@ -3,6 +3,15 @@
 All notable changes to Compactor are documented here.
 Commits follow the [Gitmoji](https://gitmoji.dev/) convention.
 
-## Unreleased
+## 26.11.26
 
-- 🎉 Kick off Compactor: the technical briefing, contracts, decisions and milestone plan
+The first release of Compactor, a native macOS app that shows where disk space goes and removes what you mark.
+
+- Size-sorted Miller columns that fill in while the scan runs, with space on disk or logical size and hard links counted once.
+- A basket that previews every change and moves items to the Trash, or deletes them for good when you switch it.
+- Tags for folders a tool can rebuild, such as `node_modules`, Rust `target`, `.venv` and package caches, a lens that lists them by size, and your own rules in `~/.config/compactor/rules.toml`.
+- Fuzzy find over the whole scan, go to path, a column filter, a command palette and a keys card. Everything works from the keyboard.
+- An optional root helper for folders only root can read or remove. Every Apply that removes root-owned items asks for an administrator's password.
+- A daily check for a newer release, which you can switch off.
+
+Requires macOS 14 or newer on Apple Silicon.
