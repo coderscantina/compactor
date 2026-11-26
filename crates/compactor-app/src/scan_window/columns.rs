@@ -4,6 +4,9 @@
 //! Each column position keeps its own width (see `widths`). A handle over each column's right
 //! hairline resizes it: drag it, or double-click it to fit the longest name. The handles lie over
 //! the whole columns area, so they win over the rows on both sides and over the basket's edge.
+//!
+//! A scroll gesture moves the strip sideways or a column up and down, never both: the strip and
+//! every list lock a trackpad gesture to its dominant axis (gpui's `restrict_scroll_to_axis`).
 
 use std::ops::Range;
 
@@ -11,8 +14,8 @@ use compactor_scan::Tree;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, InteractiveElement, IntoElement,
     MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, font, prelude::FluentBuilder,
-    px, uniform_list,
+    StatefulInteractiveElement, Styled, TextRun, UniformList, Window, canvas, div, font,
+    prelude::FluentBuilder, px, uniform_list,
 };
 
 use super::ScanWindow;
@@ -56,6 +59,7 @@ pub(super) fn render(
         .flex()
         .pr(slack)
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .track_scroll(&this.columns_scroll)
         .children(
             this.navigator
@@ -74,17 +78,28 @@ pub(super) fn render(
                         // Room for the filter bar over the column's bottom.
                         .when(column.filter().is_some(), |column| column.pb(BAR_HEIGHT))
                         .child(
-                            uniform_list(
-                                ("column", index),
-                                column.len(),
-                                move |range, window, cx| rows(&entity, index, range, window, cx),
+                            axis_locked(
+                                uniform_list(
+                                    ("column", index),
+                                    column.len(),
+                                    move |range, window, cx| {
+                                        rows(&entity, index, range, window, cx)
+                                    },
+                                )
+                                .track_scroll(&list),
                             )
-                            .track_scroll(&list)
                             .py(px(4.))
                             .size_full(),
                         )
                 }),
         )
+}
+
+/// The list scrolls only along its own axis, so a sideways swipe doesn't move it up or down.
+/// `UniformList` has no `restrict_scroll_to_axis` of its own, so this sets the style directly.
+fn axis_locked(mut list: UniformList) -> UniformList {
+    list.style().restrict_scroll_to_axis = Some(true);
+    list
 }
 
 /// The resize handles, one per column, placed over the columns area at each column's right
@@ -205,6 +220,18 @@ impl ScanWindow {
             .map(|position| f32::from(self.widths.get(position)).to_string())
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// The strip's horizontal offset and each list's vertical one, in pixels scrolled, for the
+    /// control channel.
+    pub(super) fn describe_scroll(&self) -> String {
+        let lists = (0..self.navigator.columns().len())
+            .map(|position| {
+                f32::from(-self.lists[position].1.0.borrow().base_handle.offset().y).to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}/{lists}", f32::from(-self.columns_scroll.offset().x))
     }
 
     fn start_drag(&mut self, position: usize, x: Pixels, cx: &mut Context<Self>) {

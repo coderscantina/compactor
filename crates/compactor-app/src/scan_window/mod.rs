@@ -347,10 +347,11 @@ impl ScanWindow {
         let items = tree.entry(tree.root()).map_or(0, |root| root.items());
         drop(tree);
         format!(
-            "columns={} widths={} active={} mode={mode} jobs={} items={items} keys={} \
+            "columns={} widths={} scrolled={} active={} mode={mode} jobs={} items={items} keys={} \
              selected={selected}{}",
             self.navigator.columns().len(),
             self.describe_widths(),
+            self.describe_scroll(),
             self.navigator.active(),
             self.jobs.len(),
             self.keys_open,

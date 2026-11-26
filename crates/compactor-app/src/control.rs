@@ -12,6 +12,9 @@
 //! - `size <id> <width> <height>`: resizes the window's content.
 //! - `mouse <id> down|up|move|drag <x> <y> [clicks]`: sends a left-button mouse event at that
 //!   point of the window; `drag` is a move with the button held, `clicks` the click count.
+//! - `scroll <id> <x> <y> <dx> <dy> [started|moved|ended]`: sends a trackpad scroll event of
+//!   that many pixels at that point of the window, `moved` by default. A gesture is a `started`
+//!   event, `moved` ones and an `ended` one; `state` shows the offsets it scrolled.
 //! - `appearance system|dark|light`: overrides the system appearance for the theme.
 //! - `accent orange|amber|emerald|cyan`: sets the accent for this run, without saving it.
 //! - `picker`, `settings`, `about`: shows that window and answers with its id.
@@ -38,7 +41,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchPhase, Window, point, px, size,
 };
 use gpui_component::Root;
 use objc2::msg_send;
@@ -178,6 +182,26 @@ fn handle(Job { words, reply }: Job, cx: &mut App) {
             }
             _ => Err("mouse takes a kind, x and y".into()),
         },
+        ["scroll", id, x, y, dx, dy, rest @ ..] => {
+            let numbers: Result<Vec<f32>, _> = [x, y, dx, dy].iter().map(|n| n.parse()).collect();
+            match (numbers.as_deref(), scroll_phase(rest.first().copied())) {
+                (Ok([x, y, dx, dy]), Ok(touch_phase)) => {
+                    let event = PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(*x), px(*y)),
+                        delta: ScrollDelta::Pixels(point(px(*dx), px(*dy))),
+                        modifiers: Modifiers::default(),
+                        touch_phase,
+                        source: ScrollSource::Pointer,
+                    });
+                    in_window(id, cx, |window, cx| {
+                        window.dispatch_event(event, cx);
+                        String::new()
+                    })
+                }
+                (_, Err(error)) => Err(error),
+                _ => Err("scroll takes a position and a delta".into()),
+            }
+        }
         ["appearance", name] => appearance(name).map(|appearance| {
             theme::set_appearance(appearance, cx);
             String::new()
@@ -268,6 +292,15 @@ fn mouse_event(
         }),
         _ => return Err(format!("no mouse event {kind}")),
     })
+}
+
+fn scroll_phase(name: Option<&str>) -> Result<TouchPhase, String> {
+    match name {
+        None | Some("moved") => Ok(TouchPhase::Moved),
+        Some("started") => Ok(TouchPhase::Started),
+        Some("ended") => Ok(TouchPhase::Ended),
+        Some(other) => Err(format!("no scroll phase {other}")),
+    }
 }
 
 fn appearance(name: &str) -> Result<Appearance, String> {
