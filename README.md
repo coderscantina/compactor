@@ -104,7 +104,7 @@ The helper's request list is closed on purpose. The details are in the [helper p
 
 ## Install
 
-Compactor needs macOS 14 or newer and runs on Apple Silicon and Intel. Download the signed and notarized DMG from [GitHub Releases](https://github.com/coderscantina/compactor/releases), or install it with Homebrew:
+Compactor needs macOS 14 or newer and an Apple Silicon Mac. Download the signed and notarized DMG from [GitHub Releases](https://github.com/coderscantina/compactor/releases), or install it with Homebrew:
 
 ```sh
 brew install coderscantina/tap/compactor
@@ -132,7 +132,7 @@ scripts/bundle.sh                               # builds dist/Compactor.app, sig
 
 The plan is nine milestones: contracts and workspace, the scanner, the scan window, the basket, reclaimable rules, the picker and preferences, find and the palette, the root helper, and a release gate. The [milestone index](docs/milestones/README.md) shows the order and the current status of each.
 
-Measured on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, the first rows are on screen within a few milliseconds, and the scan holds 52 to 71 MB per million entries. The targets are first rows within 100 ms, at most 100 MB per million entries and an app binary of at most 20 MB per architecture. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
+Measured on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, the first rows are on screen within a few milliseconds, and the scan holds 52 to 71 MB per million entries. The targets are first rows within 100 ms, at most 100 MB per million entries and an app binary of at most 20 MB. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
 
 Out of scope for the first release: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
 

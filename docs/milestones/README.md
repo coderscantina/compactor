@@ -22,7 +22,7 @@ Once 03 lands, 04, 05, 06 and 07 run in parallel. They all touch the scan window
 
 ## Open decisions
 
-None. Settled by Mike on 2026-11-25: targets and the 20 MB per slice binary budget, the competitor comparison dropped ([0008](../decisions/0008-performance-bar-against-gui-apps.md)), an own text field ([0009](../decisions/0009-gpui-component-for-standard-widgets.md)), the built Esc order ([design](../design.md#key-map)), the narrow Trash version ([0004](../decisions/0004-staging-basket-with-preview-and-apply.md)), the password prompt per Apply ([0010](../decisions/0010-authorization-prompt-for-helper-deletes.md)) and the 1.0 release path ([0007](../decisions/0007-mit-distribution-and-update-notice.md)).
+None. Settled by Mike on 2026-11-25: targets and the 20 MB binary budget, the competitor comparison dropped ([0008](../decisions/0008-performance-bar-against-gui-apps.md)), an own text field ([0009](../decisions/0009-gpui-component-for-standard-widgets.md)), the built Esc order ([design](../design.md#key-map)), the narrow Trash version ([0004](../decisions/0004-staging-basket-with-preview-and-apply.md)), the password prompt per Apply ([0010](../decisions/0010-authorization-prompt-for-helper-deletes.md)) and the 1.0 release path ([0007](../decisions/0007-mit-distribution-and-update-notice.md)).
 
 ## Known gaps
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Builds dist/Compactor.app from release binaries, and optionally the signed app and the DMG.
 #
-#   scripts/bundle.sh                       host architecture, signed ad hoc so it launches locally
-#   scripts/bundle.sh --universal           arm64 and x86_64 joined with lipo
+#   scripts/bundle.sh                       Apple Silicon, signed ad hoc so it launches locally
 #   scripts/bundle.sh --sign                Developer ID, hardened runtime, timestamp
 #   scripts/bundle.sh --dmg                 also dist/Compactor-<version>.dmg
 #   scripts/bundle.sh --notarize            sign, notarize the app and the DMG, staple both
@@ -37,7 +36,6 @@ fail() {
 }
 
 build=true
-universal=false
 sign=false
 dmg=false
 notarize=false
@@ -45,7 +43,6 @@ profile=
 for arg in "$@"; do
   case "$arg" in
     --skip-build) build=false ;;
-    --universal) universal=true ;;
     --sign) sign=true ;;
     --dmg) dmg=true ;;
     --notarize) notarize=true ;;
@@ -75,32 +72,19 @@ crate_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
 version=$(printf '%s' "$crate_version" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)$/\1.\2/')
 target_dir=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 
-if $universal; then
-  triples=(aarch64-apple-darwin x86_64-apple-darwin)
-else
-  triples=("$(rustc -vV | sed -n 's/^host: //p')")
-fi
+# Compactor ships for Apple Silicon only (0007).
+triple=aarch64-apple-darwin
 
 if $build; then
-  for triple in "${triples[@]}"; do
-    rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"
-    cargo build --release --locked -p compactor-app -p compactor-helper --target "$triple"
-  done
+  rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"
+  cargo build --release --locked -p compactor-app -p compactor-helper --target "$triple"
 fi
 
-# Copies one binary into the bundle, joining the architectures with lipo for a universal build.
-# Returns 1 when a target has no such binary.
+# Copies one binary into the bundle. Returns 1 when the target has no such binary.
 install_bin() {
-  local name=$1 dest=$2 triple bins=()
-  for triple in "${triples[@]}"; do
-    [ -x "$target_dir/$triple/release/$name" ] || return 1
-    bins+=("$target_dir/$triple/release/$name")
-  done
-  if [ "${#bins[@]}" -eq 1 ]; then
-    cp "${bins[0]}" "$dest"
-  else
-    lipo -create "${bins[@]}" -output "$dest"
-  fi
+  local name=$1 dest=$2
+  [ -x "$target_dir/$triple/release/$name" ] || return 1
+  cp "$target_dir/$triple/release/$name" "$dest"
   # The release profile keeps line tables for local debugging. The shipped copy drops them and
   # local symbols, which is done before signing because it changes the binary.
   strip -x "$dest"
@@ -159,14 +143,10 @@ if $has_helper; then
   daemon_plist="$app/Contents/Library/LaunchDaemons/$HELPER_PLIST"
   plutil -insert SpawnConstraint.cdhash -dictionary "$daemon_plist"
   plutil -insert "SpawnConstraint.cdhash.\$in" -array "$daemon_plist"
-  for triple in "${triples[@]}"; do
-    arch=${triple%%-*}
-    [ "$arch" = aarch64 ] && arch=arm64
-    cdhash=$(codesign -dvvv --arch "$arch" "$app/Contents/MacOS/$HELPER" 2>&1 | sed -n 's/^CDHash=//p')
-    [ -n "$cdhash" ] || fail "no cdhash for the $arch helper"
-    plutil -insert "SpawnConstraint.cdhash.\$in" -data "$(xxd -r -p <<<"$cdhash" | base64)" \
-      -append "$daemon_plist"
-  done
+  cdhash=$(codesign -dvvv "$app/Contents/MacOS/$HELPER" 2>&1 | sed -n 's/^CDHash=//p')
+  [ -n "$cdhash" ] || fail "no cdhash for the helper"
+  plutil -insert "SpawnConstraint.cdhash.\$in" -data "$(xxd -r -p <<<"$cdhash" | base64)" \
+    -append "$daemon_plist"
   plutil -lint -s "$daemon_plist"
 fi
 codesign --force "$timestamp" --options runtime \

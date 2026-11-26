@@ -31,7 +31,7 @@ After milestone 02 measured first rows in 0.2 to 22 ms and 52 to 71 MB per milli
 - First rows on screen within 100 ms of starting a scan.
 - At most 100 MB resident memory per million entries.
 - Navigation and scrolling at the display's refresh rate while a scan runs.
-- At most 20 MB for the stripped app binary, per architecture slice of the universal bundle. The release profile uses fat LTO and keeps unwinding, so a panic on the scan thread stays survivable.
+- At most 20 MB for the stripped app binary, which ships for Apple Silicon only. The release profile uses fat LTO and keeps unwinding, so a panic on the scan thread stays survivable.
 
 The comparison with other apps is dropped. OmniDiskSweeper was timed in milestone 02 (about 4 times slower on the capacity tree); GrandPerspective and DaisyDisk are not run. The README publishes Compactor's own numbers only.
 

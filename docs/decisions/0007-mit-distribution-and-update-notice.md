@@ -16,7 +16,7 @@ Name, identifier, license and the release channel have to be fixed before the wo
 
 - The product is Compactor, MIT licensed. App, binary and repository are `compactor`, at `coderscantina/compactor`. The bundle identifier is `com.coderscantina.compactor`.
 - It is not published to crates.io. Workspace crates set `publish = false`.
-- Releases are a signed and notarized universal DMG on GitHub Releases and a Homebrew cask in the coderscantina tap.
+- Releases are a signed and notarized DMG for Apple Silicon (arm64 only, decided by Mike on 2026-11-26) on GitHub Releases and a Homebrew cask in the coderscantina tap.
 - The app checks the latest release at most once a day and shows a quiet notice with a link. The check can be switched off. There is no updater framework.
 - No telemetry and no crash reporting.
 - Minimum macOS 14. English only.

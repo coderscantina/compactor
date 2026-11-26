@@ -10,7 +10,7 @@ Requires 01 to 08. Core owns `scripts/`, `packaging/`, `.github/workflows/`, `re
 
 ## Work
 
-1. The bundle script: a universal `Compactor.app` with the icon, `Info.plist`, entitlements, the helper and its launchd plist. Adapt Shot Studio's scripts.
+1. The bundle script: an Apple Silicon `Compactor.app` with the icon, `Info.plist`, entitlements, the helper and its launchd plist. Adapt Shot Studio's scripts.
 2. An app icon. It must not resemble OmniDiskSweeper's. Bring options to Mike.
 3. Sign with the Developer ID and the hardened runtime, notarize and staple, and build the DMG. The release workflow uses the organisation secrets Shot Studio uses.
 4. `release.sh` and the changelog flow from Shot Studio, with the version scheme Mike settles.
@@ -26,12 +26,12 @@ Requires 01 to 08. Core owns `scripts/`, `packaging/`, `.github/workflows/`, `re
 - Signing and notarizing run on Mike's Mac through `scripts/bundle.sh` with a `notarytool` keychain profile. The CI release workflow comes after 1.0.
 - The benchmark compares against the adopted targets only, no other apps.
 - The tap is the shared `coderscantina/homebrew-tap`, which also carries druck, pr0be and a Shot Studio cask stub.
-- The DMG check runs on a second Apple Silicon Mac, Intel through Rosetta. The hands-on pass with a physical trackpad and keyboard is skipped for 1.0. The keyboard walk runs through the control channel.
+- The DMG check runs on a second Apple Silicon Mac. There is no Intel build (Mike, 2026-11-26). The hands-on pass with a physical trackpad and keyboard is skipped for 1.0. The keyboard walk runs through the control channel.
 - The icon is an abstract compression mark; options go to Mike to rate.
 
 ## Acceptance criteria
 
-- A DMG downloaded on another Mac opens without a Gatekeeper warning, on Apple Silicon and on Intel or under Rosetta.
+- A DMG downloaded on another Mac opens without a Gatekeeper warning on Apple Silicon.
 - `spctl` and `stapler validate` pass on the app and the DMG.
 - The cask installs and uninstalls the app, and the uninstall removes the helper registration.
 - The update notice appears against a test release and no request is made when the check is off, shown with a network capture.

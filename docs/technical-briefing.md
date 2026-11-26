@@ -75,11 +75,11 @@ Treemap or sunburst views, saved scans and diffs between scans, live updates fro
 
 **Reference machine**: MacBook Pro, Apple M1 Pro, 10 cores, 32 GB, internal APFS SSD, macOS 27.
 
-- **Adopted**: first rows on screen within 100 ms of starting a scan, at most 100 MB resident memory per million entries, scrolling and navigation at the display's refresh rate while a scan runs, and at most 20 MB for the stripped app binary per architecture slice. See [0008](decisions/0008-performance-bar-against-gui-apps.md).
+- **Adopted**: first rows on screen within 100 ms of starting a scan, at most 100 MB resident memory per million entries, scrolling and navigation at the display's refresh rate while a scan runs, and at most 20 MB for the stripped app binary (Apple Silicon only). See [0008](decisions/0008-performance-bar-against-gui-apps.md).
 
 ## Release
 
 - **License**: MIT.
-- **Distribution**: a signed and notarized DMG on GitHub Releases at `coderscantina/compactor`, universal for Apple Silicon and Intel, and a Homebrew cask in the coderscantina tap. Not published to crates.io. See [0007](decisions/0007-mit-distribution-and-update-notice.md).
+- **Distribution**: a signed and notarized DMG on GitHub Releases at `coderscantina/compactor`, for Apple Silicon only, and a Homebrew cask in the coderscantina tap. Not published to crates.io. See [0007](decisions/0007-mit-distribution-and-update-notice.md).
 - **Minimum system**: macOS 14.
 - **Versioning**: calendar versions `YY.M.D`, tagged `vYY.M.D` (`v26.11.26`). A second release on the same day is `YY.M.D-N`.
