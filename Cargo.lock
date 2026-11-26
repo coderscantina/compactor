@@ -773,7 +773,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "compactor-app"
-version = "26.11.0"
+version = "26.11.26"
 dependencies = [
  "async-channel",
  "compactor-helper",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "compactor-helper"
-version = "26.11.0"
+version = "26.11.26"
 dependencies = [
  "block2 0.6.2",
  "compactor-scan",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "compactor-scan"
-version = "26.11.0"
+version = "26.11.26"
 dependencies = [
  "libc",
  "tempfile",

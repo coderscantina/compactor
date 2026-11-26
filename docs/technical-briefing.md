@@ -82,4 +82,4 @@ Treemap or sunburst views, saved scans and diffs between scans, live updates fro
 - **License**: MIT.
 - **Distribution**: a signed and notarized DMG on GitHub Releases at `coderscantina/compactor`, universal for Apple Silicon and Intel, and a Homebrew cask in the coderscantina tap. Not published to crates.io. See [0007](decisions/0007-mit-distribution-and-update-notice.md).
 - **Minimum system**: macOS 14.
-- **Versioning**: calendar versions like Shot Studio's (`26.11.7` style).
+- **Versioning**: calendar versions `YY.M.D`, tagged `vYY.M.D` (`v26.11.26`). A second release on the same day is `YY.M.D-N`.

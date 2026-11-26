@@ -32,7 +32,7 @@ Name, identifier, license and the release channel have to be fixed before the wo
 
 - CI signs and notarizes with the organisation secrets Shot Studio and Kessel already use.
 - A website and its domain are not decided.
-- Versions are calendar versions like Shot Studio's (`26.11.7` style), adopted by Mike on 2026-11-25.
+- Versions are calendar versions `YY.M.D` without leading zeros, tagged `vYY.M.D` (`v26.11.26`), as in Mike's other projects, adopted by Mike on 2026-11-25 and 2026-11-26. A second release on the same day is `YY.M.D-N`, shown as `YY.M.D.N` in the app.
 
 ## Amendment, 2026-11-25
 
