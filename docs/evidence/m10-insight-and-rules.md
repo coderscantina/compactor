@@ -78,3 +78,21 @@ Branch `perf/footprint-2`, commits `bbe4231` and `1ef9ca6`, measured by a separa
 - Wall time on `~/Development` was slower in two of three pairs, within the run spread of 8.2 to 10.7 s under load. A name lookup per entry runs under the tree's write lock, so a small cost is possible; not settled on this machine.
 - The clone flag on `$HOME` (684 blocked folders): 32.9 s with it, 30.0 s without, runs between 29 and 37 s. Without it the total is 16.4 GB higher, because clones count at every path. Kept.
 - The bench's "of which names" is the raw name length, not what the buffer stores.
+
+## Follow-up: footprint 3
+
+Branch `perf/footprint-3`, on top of `perf/binary-size`, 2026-11-26. Read-only scans of `~/Development` (1.73 million entries, 290,000 folders) and the capacity fixture, alternating runs of a baseline bench built from `perf/binary-size` against the branch.
+
+| Change | Measured | Kept |
+| --- | --- | --- |
+| Clone groups looked up in an `IndexSet` of `u32` (`0881aac`), shared with the name lookup | heap 54.8 → 52.9 B per entry, footprint 125 to 127 → 119 to 120 MB | yes |
+| No visited-directory record on APFS (`5fbb87e`) | footprint 120 → 107 to 110 MB | yes |
+| Find matches each distinct name once (`a31009e`) | snapshot heap 92.3 → 49.2 MB, searches 2 to 2.5 times faster | yes |
+| One ancestor walk per listing instead of per entry | user CPU 1.29 → 1.13 s of about 38 s total; wall time unchanged on `~/Development`, 1 to 7% slower with more kernel time on a generated tree 26 levels deep | no |
+| Name hashing before the tree's write lock | measured together with the row above, nothing on its own | no |
+
+- Totals equal in every pair. Scan wall time unchanged by the kept changes, 7.5 to 8.3 s for both builds under load average 6 to 27.
+- The scan spends about 37 s of kernel time in `getattrlistbulk` against 1.2 s in user space, so work under the tree's lock doesn't limit it. That is why the two reverted changes bought nothing.
+- The visited record: APFS has no directory hard links and the scan stays on one volume. An HFS+ disk image reports `hfs` and keeps the record.
+- Find, measured with a scan of `~/Development` in one process: the snapshot footprint right after building stays about 53 MB in both, because the build's dropped vectors and its name lookup stay with the allocator; after four searches the branch is about 9 MB lower (86 against 95 MB). Building one with vectors sized up front measured worse (heap 62 to 65 MB, footprint 90 MB) and was dropped. In the app with find open and one query: 188 MB against 196 to 199 MB, latency 4.4 against 11.1 to 12.6 ms.
+- Not measured: the app on a real screen. The Mac was locked, so windows didn't draw; the control channel still ran the find snapshot and search.
