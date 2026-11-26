@@ -387,6 +387,13 @@ impl<'a> Entry<'a> {
         OsStr::from_bytes(self.tree.names.get(self.node().name_start))
     }
 
+    /// A key for the entry's name: the tree stores each name once, so entries with equal names
+    /// have equal keys. Lets a caller handle each distinct name once. Keys of entries from before
+    /// a root rescan may name something else after it.
+    pub fn name_key(&self) -> u32 {
+        self.node().name_start
+    }
+
     pub fn kind(&self) -> Kind {
         self.node().kind()
     }
