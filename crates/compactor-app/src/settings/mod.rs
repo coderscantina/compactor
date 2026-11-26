@@ -28,7 +28,7 @@ use crate::theme::{
 const CONTEXT: &str = "Settings";
 const CONTROL: &str = "SettingsControl";
 const WIDTH: f32 = 540.;
-const HEIGHT: f32 = 452.;
+const HEIGHT: f32 = 436.;
 const LABEL_WIDTH: f32 = 150.;
 
 /// Binds the settings window's keys. Call once at startup.
@@ -391,7 +391,7 @@ impl Render for Settings {
 /// A row: the label on the left, the control on the right.
 fn row(label: impl Into<SharedString>, control: impl IntoElement, palette: &Palette) -> Div {
     div()
-        .min_h(px(52.))
+        .min_h(px(44.))
         .px(px(24.))
         .flex()
         .items_center()
