@@ -24,14 +24,12 @@ pub struct Decoration {
     pub marked: bool,
     /// Inside a marked folder, so it can't be marked itself.
     pub covered: bool,
-    /// Quiet tags after the name, such as a reclaimable rule's name.
+    /// Badges after the name, such as a reclaimable rule's name.
     pub tags: Vec<Tag>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tag {
-    /// An icon name from `theme::Assets`.
-    pub icon: Option<&'static str>,
     pub label: SharedString,
 }
 
@@ -150,19 +148,19 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
             )
             .child(
                 div()
-                    .flex_1()
                     .min_w(px(24.))
                     .truncate()
                     .text_color(name_color)
                     .child(row.name),
             )
-            .children(note.map(|text| ui::note(None, text, muted)))
             .children(
                 row.decoration
                     .tags
                     .into_iter()
-                    .map(|tag| ui::note(tag.icon, tag.label, muted)),
+                    .map(|tag| ui::badge(tag.label, palette)),
             )
+            .children(note.map(|text| ui::note(None, text, muted)))
+            .child(div().flex_1().min_w_0())
             .child(
                 div()
                     .w(SIZE_CELL_WIDTH)

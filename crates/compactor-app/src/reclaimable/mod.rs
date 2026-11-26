@@ -149,7 +149,6 @@ impl Reclaimable {
 pub fn tag(entry: Entry<'_>, decoration: &mut Decoration, _: &App) {
     if let Some(label) = entry.rule_label() {
         decoration.tags.push(Tag {
-            icon: None,
             label: label.to_owned().into(),
         });
     }

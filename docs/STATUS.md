@@ -30,5 +30,4 @@ Nothing.
 
 ## Known findings
 
-- In a tight row the name truncates before its note ("n… Node modules"), the opposite of design.md's rule that a note shrinks first. Seen in the scan window at the default 252 px column width.
 - The root helper row in settings was only seen as "Not part of this build"; a build with the helper may render it taller.

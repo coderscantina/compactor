@@ -43,8 +43,10 @@ pub struct Palette {
     /// Sizes at the right of a list row: quieter than the names, so a column of sizes doesn't
     /// outshout them.
     pub figure: Rgba,
-    /// Labels, quiet states, secondary figures.
+    /// Labels, quiet states, secondary figures, the text of a badge.
     pub muted: Rgba,
+    /// The 1 px outline of a badge. A badge has no fill.
+    pub badge_border: Rgba,
     /// Empty cells and disabled text.
     pub faint: Rgba,
     /// The selected row in the focused column.
@@ -172,6 +174,7 @@ impl Palette {
                 strong: hex(0xf6f7f9),
                 figure: hex(0x9aa2ae),
                 muted: hex(0x8d95a1),
+                badge_border: hex(0x353a42),
                 faint: hex(0x4d535c),
                 selection: hex(0x2a2e35),
                 selection_quiet: hex(0x1f2227),
@@ -195,6 +198,7 @@ impl Palette {
                 strong: hex(0x0b0d10),
                 figure: hex(0x4f5762),
                 muted: hex(0x5d6570),
+                badge_border: hex(0xcdd1d7),
                 faint: hex(0xa8afb8),
                 selection: hex(0xdfe3e8),
                 selection_quiet: hex(0xebedf0),
@@ -216,6 +220,8 @@ pub const SANS: &str = "Geist";
 pub const TEXT_BASE: Pixels = px(15.);
 /// Secondary lines: progress, figures under a value, the bottom strip.
 pub const TEXT_SM: Pixels = px(13.);
+/// A badge on a row, such as a rule's tag.
+pub const TEXT_BADGE: Pixels = px(11.);
 pub const RADIUS: Pixels = px(6.);
 pub const ICON_SM: Pixels = px(14.);
 
