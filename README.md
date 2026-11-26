@@ -7,18 +7,15 @@
 A native macOS app that shows where disk space goes and removes what you mark. Size-sorted columns fill in while the scan runs, a basket previews every change before anything is deleted, and developer clutter like `node_modules` and `target` is tagged for you. Written in Rust with gpui. Everything runs on your Mac.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-in%20development-orange.svg)](docs/milestones/README.md)
-[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey?logo=apple)](#install)
+[![Release](https://img.shields.io/github/v/release/coderscantina/compactor)](https://github.com/coderscantina/compactor/releases/latest)
+[![macOS 14+ on Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-lightgrey?logo=apple)](#install)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white)](#build-from-source)
 
-[Why Compactor](#why-compactor) · [Keyboard](#keyboard) · [Install](#install) · [Roadmap](docs/milestones/README.md) · [Contributing](CONTRIBUTING.md)
+[Why Compactor](#why-compactor) · [Keyboard](#keyboard) · [Install](#install) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 <img src="docs/assets/scan-window.png" alt="Compactor scan window: size-sorted columns with bars, the basket on the right" width="820">
 
 </div>
-
-> [!NOTE]
-> Compactor is close to its first release. Everything described below is built and runs from source. The root helper has not yet been through its test as root, which happens in the release pass.
 
 Your disk is full, and you want to know why in the next ten seconds. Compactor scans a drive or a folder, lists the biggest things first, and lets you walk down into them without lifting your hands from the keyboard. Mark what you don't need, check the preview, apply.
 
@@ -32,11 +29,22 @@ It is inspired by OmniDiskSweeper, which did this job well for years. Compactor 
 - **It knows what is safe to rebuild.** Folders like `node_modules`, Rust `target`, Xcode DerivedData and package caches get a tag. One lens lists every match in the scan by size, with the total.
 - **Honest numbers.** Sizes are space on disk, and one key switches to logical size. Hard links count once. The volume header shows used, free and purgeable, and the root column has a row for space the scan could not account for.
 - **Keyboard first.** Arrows or `hjkl`, Space to mark, `/` to filter, `Cmd+F` to fuzzy find across the whole scan, and a command palette that lists every action with its shortcut.
-- **Small and private.** One app, no daemon, no menu bar item, no background work when no window is open. No telemetry and no crash reporting. Scan data stays in memory and is never written to disk.
+- **Small and private.** One 16 MB app, no daemon, no menu bar item, no background work when no window is open. No telemetry and no crash reporting. Scan data stays in memory and is never written to disk. The only network request is the daily release check, which you can switch off.
+
+<table>
+  <tr>
+    <td><img src="docs/assets/reclaimable-lens.png" alt="The reclaimable lens: every rebuildable folder in the scan, sorted by size, with its rule and path"></td>
+    <td><img src="docs/assets/basket-review.png" alt="The basket review: what goes to the Trash, how much it frees now and after emptying the Trash"></td>
+  </tr>
+  <tr>
+    <td align="center">The reclaimable lens, <code>Cmd+L</code></td>
+    <td align="center">Reviewing the basket, <code>Cmd+Enter</code></td>
+  </tr>
+</table>
 
 ## Keyboard
 
-One key map, shown in the command palette and in the footer of every window. Single letters act only while a column or the basket has focus, never in a text field.
+One key map, shown in the command palette, on the keys card (`?`) and in the strip at the bottom of every window. Single letters act only while a column or the basket has focus, never in a text field.
 
 | Key | Action |
 | --- | --- |
@@ -128,13 +136,13 @@ scripts/bundle.sh                               # builds dist/Compactor.app, sig
 
 `scripts/bundle.sh --sign` signs with a Developer ID from your keychain. The checks are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 
-## Status and roadmap
-
-The plan is nine milestones: contracts and workspace, the scanner, the scan window, the basket, reclaimable rules, the picker and preferences, find and the palette, the root helper, and a release gate. The [milestone index](docs/milestones/README.md) shows the order and the current status of each.
+## Performance
 
 Measured on an M1 Pro, warm cache, with the machine under load: a generated tree of one million entries scans in about 2.7 seconds, the first rows are on screen within a few milliseconds, and the scan holds 52 to 71 MB per million entries. The targets are first rows within 100 ms, at most 100 MB per million entries and an app binary of at most 20 MB. The numbers and how they were taken are in the [scanner evidence report](docs/evidence/m02-scanner.md).
 
-Out of scope for the first release: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
+## Not planned yet
+
+Out of scope for now: treemap views, saved scans, live updates from FSEvents, Time Machine snapshots, duplicate detection, app uninstalling, a TUI, Linux and Windows. The [technical briefing](docs/technical-briefing.md) has the full list.
 
 ## Contributing
 
