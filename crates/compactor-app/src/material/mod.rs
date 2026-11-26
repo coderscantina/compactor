@@ -7,11 +7,13 @@
 //! to 2048 px for some of these icons, which aliases at 16 px. So each icon is rasterized once at
 //! 32 px, two device pixels per point, through gpui's SVG renderer the first time a row shows it,
 //! and every row after that paints the same image.
+//!
+//! The SVGs are embedded deflated, see `build.rs`, and inflated once with the first icon.
 
 mod table;
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{
     App, DevicePixels, ImageSource, Img, ObjectFit, RenderImage, Styled, StyledImage, SvgRenderer,
@@ -97,7 +99,7 @@ pub fn init(cx: &App) {
     CACHE.with_borrow_mut(|cache| {
         *cache = Some(Cache {
             renderer: cx.svg_renderer(),
-            images: vec![None; table::SVGS.len()],
+            images: vec![None; table::COUNT],
         });
     });
 }
@@ -109,7 +111,7 @@ fn image(index: u16) -> Option<Arc<RenderImage>> {
         let Cache { renderer, images } = cache.as_mut()?;
         let slot = images.get_mut(usize::from(index))?;
         if slot.is_none() {
-            let svg = renderer.parse_svg(table::SVGS[usize::from(index)]).ok()?;
+            let svg = renderer.parse_svg(svg(usize::from(index))).ok()?;
             let raster = size(DevicePixels(RASTER), DevicePixels(RASTER));
             *slot = renderer
                 .render_parsed(&svg, SvgSize::ExactSize(raster))
@@ -119,12 +121,29 @@ fn image(index: u16) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// The SVG of the icon at `index`.
+fn svg(index: usize) -> &'static [u8] {
+    static BLOB: OnceLock<Vec<u8>> = OnceLock::new();
+    let blob = BLOB.get_or_init(|| {
+        let deflated = include_bytes!(concat!(env!("OUT_DIR"), "/material-icons.deflate"));
+        miniz_oxide::inflate::decompress_to_vec(deflated).expect("build.rs deflates the icons")
+    });
+    let word = |at: usize| {
+        let bytes = blob[at * 4..at * 4 + 4].try_into().expect("four bytes");
+        u32::from_le_bytes(bytes) as usize
+    };
+    let start = 4 * (word(0) + 1);
+    let end = |index: usize| word(index + 1);
+    let from = index.checked_sub(1).map_or(0, end);
+    &blob[start + from..start + end(index)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn named(icon: Icon) -> &'static [u8] {
-        table::SVGS[usize::from(icon.0)]
+        svg(usize::from(icon.0))
     }
 
     #[test]
@@ -164,12 +183,22 @@ mod tests {
     }
 
     #[test]
+    fn the_inflated_icons_match_their_files() {
+        let icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/material-icons");
+        for index in 0..table::COUNT {
+            let file = std::fs::read(icons.join(format!("{index}.svg"))).expect("the icon's file");
+            assert_eq!(svg(index), file, "{index}");
+        }
+        assert!(!icons.join(format!("{}.svg", table::COUNT)).exists());
+    }
+
+    #[test]
     fn every_icon_renders_at_the_raster_size() {
         let renderer = SvgRenderer::new(Arc::new(crate::theme::Assets));
         let raster = size(DevicePixels(RASTER), DevicePixels(RASTER));
-        for (index, bytes) in table::SVGS.iter().enumerate() {
+        for index in 0..table::COUNT {
             let svg = renderer
-                .parse_svg(bytes)
+                .parse_svg(svg(index))
                 .unwrap_or_else(|e| panic!("{index}: {e}"));
             let image = renderer
                 .render_parsed(&svg, SvgSize::ExactSize(raster))
