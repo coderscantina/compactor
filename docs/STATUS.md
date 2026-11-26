@@ -6,7 +6,7 @@ Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.2
 
 - `main`: pushed, at the release plus a status note (`604c79d`).
 - `m10-insight-and-rules`: local, from `604c79d`, milestone 10 in three commits (`315139f`, `66db8f8`, `4b7bc0b`) plus this status. Checks pass. Not pushed or merged; the release follows on 2026-11-27.
-- `perf/scan-footprint`: a delegated GPT-6.2 Sol agent works on scanner speed and memory in its own T3 worktree, started from the milestone 10 commits. It commits there and doesn't merge.
+- `perf/scan-footprint`: one commit, `1415168` (⚡ cut memory for hard links and full clones), from `4b7bc0b`, in the T3 worktree `~/.t3/worktrees/sweeper/t3-01b55798-287b8af8bec6bb70`. Only `tree.rs`. Heap on `~/Development` 79.1 to 70.7 bytes per entry, single-file rescans there 26 times faster, scan time and totals unchanged. Checks pass. Waits for Mike's go to merge into `m10-insight-and-rules`.
 
 ## Outside this repo
 
@@ -21,7 +21,7 @@ None on `m10-insight-and-rules`. Milestone 10, see [the brief](milestones/10-ins
 
 ## Running
 
-- The delegated performance agent on `perf/scan-footprint`. Its report says which changes to keep.
+Nothing.
 
 ## Not checked before the release
 
@@ -32,7 +32,7 @@ None on `m10-insight-and-rules`. Milestone 10, see [the brief](milestones/10-ins
 
 ## Known findings
 
-- Milestone 10 costs about 10% scan time and 12 bytes per entry on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
+- Milestone 10 costs about 10% scan time and 12 bytes per entry (4 after `perf/scan-footprint`) on folders full of clones, such as pnpm projects ([evidence](evidence/m10-insight-and-rules.md#cost-on-a-real-folder)).
 - On FAT32 through FSKit, space on disk reads 512 bytes for a 300 KB file. Same on `main`.
 - "Delete from the Trash" fails without Full Disk Access ("Operation not permitted").
 - The root helper row in settings was only seen as "Not part of this build"; a build with the helper may render it taller.
