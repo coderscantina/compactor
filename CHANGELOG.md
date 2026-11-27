@@ -3,6 +3,38 @@
 All notable changes to Compactor are documented here.
 Commits follow the [Gitmoji](https://gitmoji.dev/) convention.
 
+## 26.11.27
+
+### Features
+
+- ✨ count APFS clones once and keep each entry's modification time
+- ✨ recognise more rebuildable folders, tagged caches and switched-off rules
+- ✨ add the largest files lens, basket insight and the deletion log
+
+### Performance
+
+- ⚡ cut memory for hard links and full clones
+- ⚡ shrink the node to 40 bytes and store repeated names once
+- ⚡ keep the name lookup in a compact set for the tree's life
+- ⚡ build the release with one codegen unit
+- ⚡ embed the material icons deflated
+- ⚡ look up clone groups in a compact index set
+- ⚡ skip the visited-directory record on APFS
+- ⚡ match each distinct name once in find
+
+### Other changes
+
+- 📝 note the second cut of 26.11.26 in the status
+- 📝 note the published release in the status
+- 📝 note milestone 10 and the running performance agent in the status
+- 📝 note the finished performance branch in the status
+- 📝 note the merged milestone 10 and scan footprint work
+- 📝 record the 40-byte node and the name set measurements
+- 📝 note the merged 40-byte node work
+- ➖ draw the root, dialog and tooltip without gpui-component
+- 📝 record dropping gpui-component and the binary sizes
+- 📝 record the third footprint round
+
 ## 26.11.26
 
 The first release of Compactor, a native macOS app that shows where disk space goes and removes what you mark.
