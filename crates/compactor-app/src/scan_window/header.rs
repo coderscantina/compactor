@@ -6,13 +6,13 @@
 //! The right end is laid out first and never moves when the breadcrumb changes length: the
 //! breadcrumb gets what is left.
 
+use crate::root::Tooltip;
 use compactor_scan::{EntryId, SizeMode, Tree};
 use gpui::{
     AnyElement, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun,
     Window, div, font, prelude::FluentBuilder, px,
 };
-use gpui_component::tooltip::Tooltip;
 
 use super::{Row, ScanWindow};
 use crate::format;
@@ -65,7 +65,7 @@ pub(super) fn render(
                 this.acting_entry().and_then(|id| tree.path(id)),
                 |crumb, path| {
                     let path: SharedString = path.display().to_string().into();
-                    crumb.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                    crumb.tooltip(move |_, cx| Tooltip::view(path.clone(), cx))
                 },
             ),
         )

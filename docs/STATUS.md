@@ -1,10 +1,12 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. `perf/binary-size` waits for review. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
 - `main`: local, ahead of `origin/main` by milestone 10, the scan footprint work and `perf/footprint-2` (merge `0377825`): a 40-byte node, names stored once, a kept list of largest files. Not pushed. The release of these changes follows on 2026-11-27.
+- `perf/binary-size`: from `main`, the stripped binary 15.62 → 10.40 MB: one codegen unit, gpui-component replaced by `src/root.rs` (decision [0012](decisions/0012-no-gpui-component.md)), the Material icons deflated by `build.rs`. Checks pass, and `scripts/bundle.sh` (ad hoc, in a temporary worktree) builds an 11 MB `Compactor.app` from it. The dialog, backdrop and tooltip are not seen on screen yet: the Mac was locked, so windows didn't draw. Waits for Mike's look and his go to merge.
+- `perf/footprint-3`: from `perf/binary-size`, four commits: clone groups in a compact index set, no visited-directory record on APFS, find matching each distinct name once, and the measurements ([evidence](evidence/m10-insight-and-rules.md#follow-up-footprint-3)). Scan footprint on `~/Development` 125 → 108 MB, find's snapshot heap halved and searches twice as fast. Checks pass. Merging it brings `perf/binary-size` along. Waits for Mike's go.
 - No other branches.
 - No worktrees.
 

@@ -17,15 +17,13 @@ mod panel;
 mod parts;
 mod preview;
 
-use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Entity, FocusHandle, Global, KeyBinding, ParentElement, Render, Styled,
-    WeakEntity, Window, actions, px,
+    App, AppContext, Entity, FocusHandle, Global, KeyBinding, Render, WeakEntity, Window, actions,
+    px,
 };
-use gpui_component::{Root, WindowExt, dialog::DialogEntrance};
 
 pub use apply::{Helper, HelperDelete};
 pub use model::{Basket, Destination, Item, MarkOrigin, Marked};
@@ -35,8 +33,8 @@ use compactor_scan::{EntryId, Tree};
 
 use crate::format;
 use crate::reclaimable::LensMarker;
+use crate::root::{Dialogs, Root};
 use crate::scan_window::ScanWindow;
-use crate::theme;
 use notice::Notice;
 use preview::Preview;
 
@@ -151,21 +149,11 @@ trait Dialogue: Render {
 }
 
 fn open<V: Dialogue>(view: Entity<V>, window: &mut Window, cx: &mut App) {
-    let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) {
-            let focus = view.read(cx).focus().clone();
-            window.focus(&focus, cx);
-        }
-        dialog
-            .w(px(480.))
-            .close_button(false)
-            .keyboard(false)
-            .overlay_closable(view.read(cx).closable())
-            .entrance(DialogEntrance::Fade)
-            .bg(theme::palette(cx).float)
-            .child(view.clone())
-    });
+    let (focus, closable) = {
+        let view = view.read(cx);
+        (view.focus().clone(), view.closable())
+    };
+    window.open_dialog(view.into(), px(480.), closable, &focus, cx);
 }
 
 /// Opens the Trash in Finder. A failure goes to stderr.

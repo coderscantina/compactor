@@ -9,6 +9,7 @@
 
 mod attr;
 mod builder;
+mod index_set;
 mod scan;
 mod source;
 mod tree;

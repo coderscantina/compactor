@@ -8,16 +8,7 @@
       "revision": "f126950",
       "license": "Apache-2.0",
       "contributes": "UI framework, Metal rendering, uniform lists, key contexts and actions",
-      "crate": "gpui-pre =0.3.14 and gpui-pre-platform =0.3.14 (crates.io snapshot of this Zed commit, the version gpui-component 0.11.0 requires)"
-    },
-    {
-      "name": "gpui-component",
-      "repository": "https://github.com/longbridge/gpui-kit",
-      "revision": "e97fe438129c5e4ccab504f2e6fafd9a4e396bba",
-      "license": "Apache-2.0",
-      "contributes": "Standard widgets (inputs, dialogs, settings controls), restyled with Compactor tokens",
-      "crate": "gpui-component =0.11.0 (tag v0.11.0)",
-      "status": "Adopted, see docs/decisions/0009-gpui-component-for-standard-widgets.md"
+      "crate": "gpui-pre =0.3.14 and gpui-pre-platform =0.3.14 (crates.io snapshot of this Zed commit)"
     },
     {
       "name": "shot-studio",

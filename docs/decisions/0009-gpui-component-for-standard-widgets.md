@@ -1,6 +1,6 @@
 # 0009: gpui-component for standard widgets
 
-Status: Adopted by Mike on 2026-11-25, amended on 2026-11-25: the text input is our own
+Status: Adopted by Mike on 2026-11-25, amended on 2026-11-25: the text input is our own. Replaced by [0012](0012-no-gpui-component.md) on 2026-11-26
 
 ## Problem
 

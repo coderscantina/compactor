@@ -11,12 +11,10 @@ publish = false
 repository = "https://github.com/coderscantina/compactor"
 
 [workspace.dependencies]
-# gpui-component 0.11.0 depends on the gpui-pre snapshots on crates.io, not on Zed git.
-# A git gpui would build a second, incompatible gpui, so both pin to the same exact snapshot.
+# The gpui-pre snapshot on crates.io, not Zed git: Shot Studio uses the same one.
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 # The macOS platform behind gpui::Application, same snapshot.
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14" }
-gpui-component = "=0.11.0"
 libc = "0.2"
 tempfile = "3"
 # Parser with spans for line-numbered rule errors. Without default features it skips the serializer and serde.
@@ -25,5 +23,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 [profile.release]
 debug = "line-tables-only"
 # Fat LTO cuts the stripped binary from 22.9 to 18.3 MB (arm64), under the 20 MB per slice budget
-# of 0008. Unwinding stays, so a panic on the scan thread is survivable.
+# of 0008; one codegen unit takes another 0.65 MB off (0012). Unwinding stays, so a panic on the
+# scan thread is survivable.
 lto = "fat"
+codegen-units = 1

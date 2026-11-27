@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 
+use crate::root::Root;
 use compactor_scan::SizeMode;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
@@ -16,7 +17,6 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
-use gpui_component::Root;
 
 use crate::picker::{self, Confirm, FocusNext, FocusPrevious, Next, Previous};
 use crate::prefs::{self, Prefs};

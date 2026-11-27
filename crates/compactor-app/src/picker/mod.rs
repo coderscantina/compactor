@@ -11,13 +11,13 @@ pub mod text;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::root::Root;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::FluentBuilder, px, relative, size,
 };
-use gpui_component::Root;
 
 use crate::material;
 use crate::platform::volumes::{self, MountedVolume};

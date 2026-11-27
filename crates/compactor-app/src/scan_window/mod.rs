@@ -44,6 +44,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::root::{Dialogs, Root};
 use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Tree};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -51,7 +52,6 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
-use gpui_component::{Root, WindowExt};
 
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
 use crate::actions::{self, *};

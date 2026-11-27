@@ -7,6 +7,7 @@
 //! on a background thread over the snapshot. While a scan runs the snapshot is taken again every
 //! second, so new entries become findable.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,12 +36,17 @@ const STEP: usize = 20_000;
 /// How often the snapshot is taken again while a scan runs.
 const REFRESH: Duration = Duration::from_secs(1);
 
-/// The names of a scan with their ids and sizes, for searching off the main thread.
+/// The entries of a scan with their names and sizes, for searching off the main thread. Each
+/// distinct name is kept and matched once: on `~/Development` 1.7 million entries share about a
+/// third as many names.
 pub struct Snapshot {
+    /// The distinct names, one after another.
     names: String,
-    /// Where each name ends in `names`.
+    /// Where each distinct name ends in `names`.
     ends: Vec<u32>,
     ids: Vec<EntryId>,
+    /// Each entry's name, as an index into `ends`.
+    name_of: Vec<u32>,
     sizes: Vec<u64>,
 }
 
@@ -62,6 +68,8 @@ impl Snapshot {
 /// Copies a tree into a [`Snapshot`] in steps, depth first, every entry but the root.
 pub struct SnapshotBuilder {
     snapshot: Snapshot,
+    /// The index of each name copied so far, by the tree's name key.
+    copied: HashMap<u32, u32>,
     stack: Vec<EntryId>,
     mode: SizeMode,
 }
@@ -73,8 +81,10 @@ impl SnapshotBuilder {
                 names: String::new(),
                 ends: Vec::new(),
                 ids: Vec::new(),
+                name_of: Vec::new(),
                 sizes: Vec::new(),
             },
+            copied: HashMap::new(),
             stack: tree.children(tree.root()).collect(),
             mode,
         }
@@ -91,46 +101,69 @@ impl SnapshotBuilder {
                 continue;
             };
             let snapshot = &mut self.snapshot;
-            snapshot.names.push_str(&entry.name().to_string_lossy());
-            snapshot.ends.push(snapshot.names.len() as u32);
+            let name = *self.copied.entry(entry.name_key()).or_insert_with(|| {
+                snapshot.names.push_str(&entry.name().to_string_lossy());
+                snapshot.ends.push(snapshot.names.len() as u32);
+                snapshot.ends.len() as u32 - 1
+            });
             snapshot.ids.push(id);
+            snapshot.name_of.push(name);
             snapshot.sizes.push(entry.size(self.mode));
             self.stack.extend(tree.children(id));
         }
         self.stack.is_empty()
     }
 
+    /// The snapshot, without the room its vectors grew beyond their contents.
     pub fn finish(self) -> Snapshot {
-        self.snapshot
+        let mut snapshot = self.snapshot;
+        snapshot.names.shrink_to_fit();
+        snapshot.ends.shrink_to_fit();
+        snapshot.ids.shrink_to_fit();
+        snapshot.name_of.shrink_to_fit();
+        snapshot.sizes.shrink_to_fit();
+        snapshot
     }
 }
 
+/// No match, in the scores of the distinct names.
+const MISS: i32 = i32::MIN;
+
 /// The best [`LIMIT`] matches of `query`, by score then size, and how many matched in all.
-/// `None` when cancelled. The names are split across the machine's cores.
+/// `None` when cancelled. Scores each distinct name once, then picks the entries with a matching
+/// name, both split across the machine's cores.
 pub fn search(
     snapshot: &Snapshot,
     query: &str,
     cancelled: &AtomicBool,
 ) -> Option<(Vec<EntryId>, usize)> {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from);
-    let chunk = snapshot.len().div_ceil(threads).max(4096);
-    let parts: Vec<Option<(Vec<Hit>, usize)>> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..snapshot.len())
-            .step_by(chunk)
-            .map(|start| {
-                let end = (start + chunk).min(snapshot.len());
-                scope.spawn(move || search_range(snapshot, query, start..end, cancelled))
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().expect("a search thread doesn't panic"))
-            .collect()
-    });
+    let scores: Vec<i32> = in_parts(snapshot.ends.len(), cancelled, |range| {
+        let mut matcher = Matcher::new(query);
+        range
+            .map(|index| matcher.score(snapshot.name(index)).unwrap_or(MISS))
+            .collect::<Vec<_>>()
+    })?
+    .concat();
+    let parts = in_parts(snapshot.len(), cancelled, |range| {
+        let mut hits = Vec::new();
+        let mut total = 0;
+        for index in range {
+            let score = scores[snapshot.name_of[index] as usize];
+            if score != MISS {
+                hits.push((score, snapshot.sizes[index], index as u32));
+                total += 1;
+                // Keeps memory flat for a query that matches nearly everything.
+                if hits.len() >= 8 * LIMIT {
+                    best(&mut hits);
+                }
+            }
+        }
+        best(&mut hits);
+        (hits, total)
+    })?;
     let mut hits = Vec::new();
     let mut total = 0;
-    for part in parts {
-        let (part, count) = part?;
+    for (part, count) in parts {
         hits.extend(part);
         total += count;
     }
@@ -140,6 +173,42 @@ pub fn search(
         .map(|(_, _, index)| snapshot.ids[index as usize])
         .collect();
     Some((ids, total))
+}
+
+/// Runs `work` over `0..len` split across the machine's cores, in parts of at least 4,096, and
+/// returns each part's result in order. `None` when cancelled, which is checked between blocks.
+fn in_parts<T: Send>(
+    len: usize,
+    cancelled: &AtomicBool,
+    work: impl Fn(std::ops::Range<usize>) -> T + Sync,
+) -> Option<Vec<T>> {
+    const BLOCK: usize = 16_384;
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let chunk = len.div_ceil(threads).max(4096);
+    let work = &work;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..len)
+            .step_by(chunk)
+            .map(|start| {
+                let end = (start + chunk).min(len);
+                scope.spawn(move || {
+                    let mut parts = Vec::new();
+                    for block in (start..end).step_by(BLOCK) {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        parts.push(work(block..(block + BLOCK).min(end)));
+                    }
+                    Some(parts)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a search thread doesn't panic"))
+            .collect::<Option<Vec<Vec<T>>>>()
+            .map(|parts| parts.into_iter().flatten().collect())
+    })
 }
 
 /// A match: score, size and index in the snapshot.
@@ -153,32 +222,6 @@ fn best(hits: &mut Vec<Hit>) {
         hits.truncate(LIMIT);
     }
     hits.sort_unstable_by(order);
-}
-
-fn search_range(
-    snapshot: &Snapshot,
-    query: &str,
-    range: std::ops::Range<usize>,
-    cancelled: &AtomicBool,
-) -> Option<(Vec<Hit>, usize)> {
-    let mut matcher = Matcher::new(query);
-    let mut hits = Vec::new();
-    let mut total = 0;
-    for index in range {
-        if index % 16_384 == 0 && cancelled.load(Ordering::Relaxed) {
-            return None;
-        }
-        if let Some(score) = matcher.score(snapshot.name(index)) {
-            hits.push((score, snapshot.sizes[index], index as u32));
-            total += 1;
-            // Keeps memory flat for a query that matches nearly everything.
-            if hits.len() >= 8 * LIMIT {
-                best(&mut hits);
-            }
-        }
-    }
-    best(&mut hits);
-    Some((hits, total))
 }
 
 pub(super) struct Find {
@@ -577,6 +620,8 @@ mod tests {
             .build();
         let snapshot = snapshot(&tree);
         assert_eq!(snapshot.len(), 9);
+        // `node_modules` and `x` come twice and are stored once.
+        assert_eq!(snapshot.ends.len(), 7);
         let (ids, total) = search(&snapshot, "node", &AtomicBool::new(false)).unwrap();
         assert_eq!(total, 3);
         assert_eq!(

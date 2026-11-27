@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::attr::{Listing, Meta};
+use crate::index_set::IndexSet;
 use crate::rules::RuleSet;
 use crate::source::RawEntry;
 use crate::volume::Volume;
@@ -231,24 +232,26 @@ impl Node {
 #[derive(Default)]
 struct Names {
     bytes: Vec<u8>,
-    /// An open-addressing set of name starts, `NONE` for an empty slot, at most three quarters
-    /// full. 4 bytes a slot, a quarter of a `HashMap<u64, u32>`'s, and kept for the tree's
-    /// life: freed, its blocks stay with the allocator and count against the footprint anyway.
-    seen: Vec<u32>,
-    count: usize,
+    /// The starts of the distinct names, kept for the tree's life: freed, its blocks stay with
+    /// the allocator and count against the footprint anyway.
+    seen: IndexSet,
 }
 
 impl Names {
     fn get(&self, start: u32) -> &[u8] {
-        let (len, at) = self.length(start as usize);
-        &self.bytes[at..at + len]
+        Self::name_at(&self.bytes, start)
     }
 
-    /// The length at `start` and where the name's bytes begin.
-    fn length(&self, mut at: usize) -> (usize, usize) {
+    fn name_at(bytes: &[u8], start: u32) -> &[u8] {
+        let (len, at) = Self::length(bytes, start as usize);
+        &bytes[at..at + len]
+    }
+
+    /// The length at `at` and where the name's bytes begin.
+    fn length(bytes: &[u8], mut at: usize) -> (usize, usize) {
         let (mut len, mut shift) = (0usize, 0);
         loop {
-            let byte = self.bytes[at];
+            let byte = bytes[at];
             at += 1;
             len |= usize::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
@@ -260,14 +263,17 @@ impl Names {
 
     /// Stores `name` and returns its start, or the start of an earlier copy.
     fn add(&mut self, name: &[u8]) -> u32 {
-        if (self.count + 1) * 4 > self.seen.len() * 3 {
-            self.grow();
-        }
-        let slot = match self.find(name) {
-            Ok(start) => return start,
-            Err(slot) => slot,
-        };
         let start = u32::try_from(self.bytes.len()).expect("names fit in 4 GB");
+        let bytes = &self.bytes;
+        let found = self.seen.insert(
+            start,
+            hash(name),
+            |member| Self::name_at(bytes, member) == name,
+            |member| hash(Self::name_at(bytes, member)),
+        );
+        if found != start {
+            return found;
+        }
         let mut len = name.len();
         loop {
             let byte = (len & 0x7f) as u8;
@@ -279,34 +285,7 @@ impl Names {
             self.bytes.push(byte | 0x80);
         }
         self.bytes.extend_from_slice(name);
-        self.seen[slot] = start;
-        self.count += 1;
         start
-    }
-
-    /// The start of `name`, or the empty slot where it goes.
-    fn find(&self, name: &[u8]) -> Result<u32, usize> {
-        let mask = self.seen.len() - 1;
-        let mut slot = hash(name) as usize & mask;
-        loop {
-            match self.seen[slot] {
-                NONE => return Err(slot),
-                start if self.get(start) == name => return Ok(start),
-                _ => slot = (slot + 1) & mask,
-            }
-        }
-    }
-
-    /// Doubles the set, hashing the stored names again.
-    fn grow(&mut self) {
-        let size = (self.seen.len() * 2).max(1024);
-        let old = std::mem::replace(&mut self.seen, vec![NONE; size]);
-        for start in old.into_iter().filter(|start| *start != NONE) {
-            let Err(slot) = self.find(self.get(start)) else {
-                unreachable!("stored names are distinct");
-            };
-            self.seen[slot] = start;
-        }
     }
 
     fn shrink_to_fit(&mut self) {
@@ -316,10 +295,9 @@ impl Names {
     /// Keeps only the first name, the root's. The root's is a path with `/`, so no entry's name
     /// can equal it and the set starts empty, keeping its room for the rescan.
     fn keep_root(&mut self) {
-        let (len, at) = self.length(0);
+        let (len, at) = Self::length(&self.bytes, 0);
         self.bytes.truncate(at + len);
-        self.seen.fill(NONE);
-        self.count = 0;
+        self.seen.clear();
     }
 }
 
@@ -333,11 +311,19 @@ fn hash(bytes: &[u8]) -> u64 {
 /// Identifies the blocks several paths share: a hard-linked file by inode, or full APFS clones by
 /// clone id. No device: the scan never descends into another one. 12 bytes, packed, because
 /// clone-heavy folders such as pnpm projects hold many of these keys.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(C, packed(4))]
 struct FileKey {
     id: u64,
     clone: bool,
+}
+
+impl FileKey {
+    /// Inodes and clone ids are often sequential: the multiply spreads them over the low bits the
+    /// lookup uses.
+    fn hash(self) -> u64 {
+        (self.id ^ u64::from(self.clone) << 63).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32
+    }
 }
 
 /// The paths of one hard-linked file or one set of full clones, chained in arrival order. The
@@ -362,8 +348,8 @@ pub struct Tree {
     /// an entry is removed or changes size; then the list is rebuilt when the job ends.
     top: [BinaryHeap<Reverse<(u64, u32)>>; 2],
     top_valid: bool,
-    /// One lookup per inode or clone id. Each path stores its group index in its node.
-    links: HashMap<FileKey, u32>,
+    /// The groups by key, one per inode or clone id. Each path stores its group index in its node.
+    links: IndexSet,
     groups: Vec<LinkGroup>,
     vacant_group: u32,
     blocked: u64,
@@ -399,6 +385,13 @@ impl<'a> Entry<'a> {
     /// The file name. For the root, the full root path.
     pub fn name(&self) -> &'a OsStr {
         OsStr::from_bytes(self.tree.names.get(self.node().name_start))
+    }
+
+    /// A key for the entry's name: the tree stores each name once, so entries with equal names
+    /// have equal keys. Lets a caller handle each distinct name once. Keys of entries from before
+    /// a root rescan may name something else after it.
+    pub fn name_key(&self) -> u32 {
+        self.node().name_start
     }
 
     pub fn kind(&self) -> Kind {
@@ -460,7 +453,7 @@ impl Tree {
             big: HashMap::new(),
             top: Default::default(),
             top_valid: true,
-            links: HashMap::new(),
+            links: IndexSet::default(),
             groups: Vec::new(),
             vacant_group: NONE,
             blocked: 0,
@@ -1030,11 +1023,13 @@ impl Tree {
     /// Adds `id` to the paths of `key`. Returns `true` when another path counts the file, and `id`
     /// became [`State::Linked`] or [`State::Cloned`] with no sizes of its own.
     fn join(&mut self, id: EntryId, key: FileKey, own: Sizes) -> bool {
-        use std::collections::hash_map::Entry;
-
-        let slot = match self.links.entry(key) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
+        let groups = &self.groups;
+        let slot = match self
+            .links
+            .get(key.hash(), |slot| groups[slot as usize].key == key)
+        {
+            Some(slot) => slot,
+            None => {
                 let group = LinkGroup {
                     key,
                     first: id.index,
@@ -1052,7 +1047,14 @@ impl Tree {
                     *vacant = group;
                     slot
                 };
-                entry.insert(slot);
+                let groups = &self.groups;
+                // A new key: no member matches it.
+                self.links.insert(
+                    slot,
+                    key.hash(),
+                    |_| false,
+                    |slot| groups[slot as usize].key.hash(),
+                );
                 self.nodes[id.index as usize].items_or_group = slot;
                 return false;
             }
@@ -1127,7 +1129,14 @@ impl Tree {
         }
         group.first = next;
         if next == NONE {
-            self.links.remove(&group.key);
+            let key = group.key;
+            let groups = &self.groups;
+            self.links.remove(
+                key.hash(),
+                |slot| groups[slot as usize].key == key,
+                |slot| groups[slot as usize].key.hash(),
+            );
+            let group = &mut self.groups[slot as usize];
             group.last_or_next_vacant = std::mem::replace(&mut self.vacant_group, slot);
             return;
         }

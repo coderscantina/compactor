@@ -1,14 +1,12 @@
 //! Design tokens from `docs/design.md`: a palette per appearance named by role, the accent
-//! presets, sizes, the embedded Geist fonts and Hugeicons icons, and gpui-component restyled with
-//! them.
+//! presets, sizes, and the embedded Geist fonts and Hugeicons icons.
 //!
 //! Views read colors with [`palette`] on every render, so a change of the system appearance, the
 //! appearance preference or the accent shows in every window at once.
 
 use std::borrow::Cow;
 
-use gpui::{App, AssetSource, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
-use gpui_component::{Theme as ComponentTheme, ThemeMode};
+use gpui::{App, AssetSource, Global, Pixels, Rgba, SharedString, WindowAppearance, px};
 
 const fn hex(rgb: u32) -> Rgba {
     hexa(rgb, 1.0)
@@ -309,8 +307,6 @@ pub fn init(appearance: WindowAppearance, cx: &mut App) {
     cx.text_system()
         .add_fonts(fonts)
         .expect("the embedded fonts load");
-    // Also binds gpui-component's `Input` keys. They stay inert: our field's context is `TextField`.
-    gpui_component::init(cx);
     cx.set_global(Theme {
         appearance: Appearance::System,
         accent: AccentPreset::default(),
@@ -321,46 +317,12 @@ pub fn init(appearance: WindowAppearance, cx: &mut App) {
     apply(cx);
 }
 
-/// Rebuilds the palette, restyles gpui-component with it and redraws every window.
+/// Rebuilds the palette and redraws every window.
 fn apply(cx: &mut App) {
     let theme = cx.global::<Theme>();
     let mode = theme.mode();
     let palette = Palette::new(mode, theme.accent);
     cx.global_mut::<Theme>().palette = palette;
-
-    let component_mode = match mode {
-        Mode::Dark => ThemeMode::Dark,
-        Mode::Light => ThemeMode::Light,
-    };
-    ComponentTheme::change(component_mode, None, cx);
-    ComponentTheme::update(cx, |theme| {
-        theme.font_family = SANS.into();
-        theme.font_size = TEXT_BASE;
-        theme.radius = RADIUS;
-        theme.shadow = false;
-        let colors = &mut theme.colors;
-        let hsla = |rgba: Rgba| -> Hsla { rgba.into() };
-        colors.background = hsla(palette.canvas);
-        colors.foreground = hsla(palette.text);
-        colors.border = hsla(palette.hairline);
-        colors.muted = hsla(palette.raised);
-        colors.muted_foreground = hsla(palette.muted);
-        colors.popover = hsla(palette.float);
-        colors.popover_foreground = hsla(palette.text);
-        colors.primary = hsla(palette.accent.fill);
-        colors.primary_foreground = hsla(palette.accent.on_fill);
-        colors.button_primary = hsla(palette.accent.fill);
-        colors.button_primary_foreground = hsla(palette.accent.on_fill);
-        colors.secondary = hsla(palette.raised);
-        colors.secondary_foreground = hsla(palette.text);
-        colors.button = hsla(palette.raised);
-        colors.button_foreground = hsla(palette.text);
-        colors.danger = hsla(palette.danger);
-        colors.accent = hsla(palette.selection);
-        colors.accent_foreground = hsla(palette.strong);
-        colors.ring = hsla(palette.accent.fill);
-        colors.selection = hsla(hexa(0x8d95a1, 0.3));
-    });
     cx.refresh_windows();
 }
 

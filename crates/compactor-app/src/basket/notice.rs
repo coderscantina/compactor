@@ -1,11 +1,11 @@
 //! The notice when a window with an unapplied basket closes or the app quits with one: Esc keeps
 //! the window and the basket, Enter discards it and goes on.
 
+use crate::root::Dialogs;
 use gpui::{
     App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::WindowExt;
 
 use super::parts::{self, Tone};
 use super::preview::{buttons, title};
