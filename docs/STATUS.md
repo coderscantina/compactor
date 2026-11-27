@@ -1,13 +1,11 @@
 # Status
 
-Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.26` are pushed, and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.26). Milestone 10, what Compactor takes from Mole, the scan footprint work and `perf/footprint-2` are merged into `main`, not pushed. `perf/binary-size` waits for review. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-27. Compactor 26.11.27 is tagged (`v26.11.27`) and its notarized DMG is built in `dist/`, not pushed or published yet. It holds milestone 10, the scan footprint work, `perf/footprint-2`, `perf/binary-size` and `perf/footprint-3`. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
-- `main`: local, ahead of `origin/main` by milestone 10, the scan footprint work and `perf/footprint-2` (merge `0377825`): a 40-byte node, names stored once, a kept list of largest files. Not pushed. The release of these changes follows on 2026-11-27.
-- `perf/binary-size`: from `main`, the stripped binary 15.62 → 10.40 MB: one codegen unit, gpui-component replaced by `src/root.rs` (decision [0012](decisions/0012-no-gpui-component.md)), the Material icons deflated by `build.rs`. Checks pass, and `scripts/bundle.sh` (ad hoc, in a temporary worktree) builds an 11 MB `Compactor.app` from it. The dialog, backdrop and tooltip are not seen on screen yet: the Mac was locked, so windows didn't draw. Waits for Mike's look and his go to merge.
-- `perf/footprint-3`: from `perf/binary-size`, four commits: clone groups in a compact index set, no visited-directory record on APFS, find matching each distinct name once, and the measurements ([evidence](evidence/m10-insight-and-rules.md#follow-up-footprint-3)). Scan footprint on `~/Development` 125 → 108 MB, find's snapshot heap halved and searches twice as fast. Checks pass. Merging it brings `perf/binary-size` along. Waits for Mike's go.
-- No other branches.
+- `main`: local, ahead of `origin/main` by everything since 26.11.26 and the release commit `🔖 release 26.11.27`. To publish: `git push --atomic origin HEAD:main refs/tags/v26.11.27`, then `gh release create v26.11.27 dist/Compactor-26.11.27.dmg --repo coderscantina/compactor --title 26.11.27` with the 26.11.27 section of `CHANGELOG.md` as notes. The cask in `../homebrew-tap` still points at 26.11.26; the new sha256 is `939610724561ac5c4c23e1ffe5c7cab7408a3647c7e4353805a239e2709b123f`.
+- No other branches. `perf/binary-size` and `perf/footprint-3` are merged and deleted.
 - No worktrees.
 
 ## Outside this repo
@@ -19,7 +17,7 @@ Updated 2026-11-26. Compactor 26.11.26 is released: `main` and the tag `v26.11.2
 
 None. Milestone 10, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
 
-`dist/` (ignored) holds the released `Compactor.app` and `Compactor-26.11.26.dmg`. The notary profile `compactor` is in Mike's keychain for the next `./release.sh --keychain-profile=compactor`.
+`dist/` (ignored) holds the released `Compactor.app` and `Compactor-26.11.27.dmg`. The notary profile `compactor` is in Mike's keychain for the next `./release.sh --keychain-profile=compactor`.
 
 ## Running
 
@@ -30,6 +28,7 @@ Nothing.
 - The root helper's checks as root (password prompt, cancel, switch-off): [the helper evidence](evidence/m08-root-helper.md#steps-for-mike).
 - The DMG on a second Mac.
 - Scrolling locked to one axis was checked with synthetic scroll events, not on a real trackpad.
+- The dialog, backdrop and tooltip drawn by `src/root.rs` (from `perf/binary-size`) on screen.
 - Milestone 10: a non-zero snapshot count in the app, the helper path (no dates or clone ids there), light mode.
 
 ## Known findings
