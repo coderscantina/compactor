@@ -1,16 +1,16 @@
 # Status
 
-Updated 2026-11-27. Compactor 26.11.27 is tagged (`v26.11.27`) and its notarized DMG is built in `dist/`, not pushed or published yet. It holds milestone 10, the scan footprint work, `perf/footprint-2`, `perf/binary-size` and `perf/footprint-3`. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-27. Compactor 26.11.27 is released: `main` and the tag `v26.11.27` are pushed, the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.27) and the cask in `coderscantina/homebrew-tap` points at it. It holds milestone 10, the scan footprint work, `perf/footprint-2`, `perf/binary-size` and `perf/footprint-3`. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
-- `main`: local, ahead of `origin/main` by everything since 26.11.26 and the release commit `🔖 release 26.11.27`. To publish: `git push --atomic origin HEAD:main refs/tags/v26.11.27`, then `gh release create v26.11.27 dist/Compactor-26.11.27.dmg --repo coderscantina/compactor --title 26.11.27` with the 26.11.27 section of `CHANGELOG.md` as notes. The cask in `../homebrew-tap` still points at 26.11.26; the new sha256 is `939610724561ac5c4c23e1ffe5c7cab7408a3647c7e4353805a239e2709b123f`.
-- No other branches. `perf/binary-size` and `perf/footprint-3` are merged and deleted.
+- `main`: pushed, level with `origin/main`.
+- No other branches.
 - No worktrees.
 
 ## Outside this repo
 
-- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.26), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
+- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.27), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
 - Mike's Trash holds `old-video.mov`, 80 MB of random bytes from the milestone 10 demo. Safe to empty. The shell has no Full Disk Access, so it couldn't remove it.
 
 ## Uncommitted work
