@@ -3,6 +3,31 @@
 All notable changes to Compactor are documented here.
 Commits follow the [Gitmoji](https://gitmoji.dev/) convention.
 
+## 26.11.29
+
+A round of usability fixes across the scan window, the basket and the review.
+
+- The review states what an Apply frees as space on disk, and says "at most" when a hard link or clone elsewhere keeps the blocks. The result leads with what was deleted.
+- An emptied basket starts over with the Trash, and the review explains that reclaimable folders are deleted for good.
+- Folders the scan hasn't read show a dash instead of 0 bytes, and figures and rows hold still while a folder is rescanned.
+- The keys card, the review and the basket work fully from the keyboard, also in a small window. A jump shows the selected row in every column.
+- Go to path replaces its prefill when a new path is typed, and offers to scan a folder outside the current scan.
+- Failures that went unnoticed now show an alert, and an empty filter or folder says so.
+
+### Interface
+
+- 🚸 fix what the first UX council round found
+- 🚸 fix what the second UX council round found
+- 🚸 fix what the third UX council round found
+- 🚸 fix what the fourth UX council round found
+- 🚸 fix what the fifth UX council round found
+
+### Other changes
+
+- 📝 note the 26.11.27 release in the status
+- 📝 note the published 26.11.27 release in the status
+- 📝 note the UX council branch in the status
+
 ## 26.11.27
 
 ### Features
