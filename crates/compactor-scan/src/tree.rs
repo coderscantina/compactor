@@ -328,10 +328,25 @@ impl FileKey {
 
 /// The paths of one hard-linked file or one set of full clones, chained in arrival order. The
 /// first path carries the sizes. A vacant group has no first path and links to the next vacancy.
+/// 20 bytes, packed like its key.
+#[repr(C, packed(4))]
 struct LinkGroup {
-    key: FileKey,
+    id: u64,
     first: u32,
     last_or_next_vacant: u32,
+    clone: bool,
+    /// A hard-linked file's link count as the file system gave it, to tell when a path lies
+    /// outside the scan. Zero for clones, which carry no count.
+    links: u16,
+}
+
+impl LinkGroup {
+    fn key(&self) -> FileKey {
+        FileKey {
+            id: self.id,
+            clone: self.clone,
+        }
+    }
 }
 
 /// The result of a scan. Read it through [`crate::Scan::read`] while a scan runs.
@@ -687,7 +702,8 @@ impl Tree {
 
     /// How many of the files inside `items` share their blocks with a path outside all of them,
     /// as hard links or full clones: deleting the items frees less than their size by those
-    /// files.
+    /// files. A path outside the scan counts too: a hard-linked file with more links than the
+    /// scan saw paths, and a clone the scan saw at one path only, such as one of pnpm's store.
     pub fn shared_outside(&self, items: &[EntryId]) -> usize {
         let items: std::collections::HashSet<u32> = items
             .iter()
@@ -705,20 +721,25 @@ impl Tree {
         };
         self.groups
             .iter()
-            .filter(|group| group.first != NONE && group.first != group.last_or_next_vacant)
+            .filter(|group| group.first != NONE)
             .map(|group| {
                 let mut path = group.first;
-                let mut within = 0;
-                let mut outside = false;
+                let (mut seen, mut within) = (0, 0);
                 while path != NONE {
-                    if inside(path) {
-                        within += 1;
-                    } else {
-                        outside = true;
-                    }
+                    seen += 1;
+                    within += usize::from(inside(path));
                     path = self.nodes[path as usize].first_child_or_next_link;
                 }
-                if outside { within } else { 0 }
+                let beyond_the_scan = if group.clone {
+                    seen == 1
+                } else {
+                    usize::from(group.links) > seen
+                };
+                if within < seen || beyond_the_scan {
+                    within
+                } else {
+                    0
+                }
             })
             .sum()
     }
@@ -1012,8 +1033,9 @@ impl Tree {
             }),
             None => None,
         };
+        let links = u16::try_from(meta.nlink).unwrap_or(u16::MAX);
         if let Some(key) = key
-            && self.join(id, key, own)
+            && self.join(id, key, own, if key.clone { 0 } else { links })
         {
             return;
         }
@@ -1022,18 +1044,20 @@ impl Tree {
 
     /// Adds `id` to the paths of `key`. Returns `true` when another path counts the file, and `id`
     /// became [`State::Linked`] or [`State::Cloned`] with no sizes of its own.
-    fn join(&mut self, id: EntryId, key: FileKey, own: Sizes) -> bool {
+    fn join(&mut self, id: EntryId, key: FileKey, own: Sizes, links: u16) -> bool {
         let groups = &self.groups;
         let slot = match self
             .links
-            .get(key.hash(), |slot| groups[slot as usize].key == key)
+            .get(key.hash(), |slot| groups[slot as usize].key() == key)
         {
             Some(slot) => slot,
             None => {
                 let group = LinkGroup {
-                    key,
+                    id: key.id,
                     first: id.index,
                     last_or_next_vacant: id.index,
+                    clone: key.clone,
+                    links,
                 };
                 let slot = self.vacant_group;
                 let slot = if slot == NONE {
@@ -1053,7 +1077,7 @@ impl Tree {
                     slot,
                     key.hash(),
                     |_| false,
-                    |slot| groups[slot as usize].key.hash(),
+                    |slot| groups[slot as usize].key().hash(),
                 );
                 self.nodes[id.index as usize].items_or_group = slot;
                 return false;
@@ -1129,12 +1153,12 @@ impl Tree {
         }
         group.first = next;
         if next == NONE {
-            let key = group.key;
+            let key = group.key();
             let groups = &self.groups;
             self.links.remove(
                 key.hash(),
-                |slot| groups[slot as usize].key == key,
-                |slot| groups[slot as usize].key.hash(),
+                |slot| groups[slot as usize].key() == key,
+                |slot| groups[slot as usize].key().hash(),
             );
             let group = &mut self.groups[slot as usize];
             group.last_or_next_vacant = std::mem::replace(&mut self.vacant_group, slot);
@@ -1474,6 +1498,24 @@ pub(crate) mod tests {
         assert_eq!(tree.shared_outside(&[x]), 1);
         assert_eq!(tree.shared_outside(&[x, y]), 0);
         assert_eq!(tree.shared_outside(&[find(&tree, "x/a")]), 1);
+    }
+
+    #[test]
+    fn shared_outside_counts_a_file_whose_twin_is_outside_the_scan() {
+        let tree = TreeBuilder::new("/r")
+            .hard_link("x/one", 10, 10, 3)
+            .clone_file("x/a", 10, 10, 9)
+            .file("x/plain", 10, 10)
+            .build();
+        assert_eq!(tree.shared_outside(&[find(&tree, "x")]), 2);
+        assert_eq!(tree.shared_outside(&[find(&tree, "x/plain")]), 0);
+        // Two of three links in the scan: the third keeps the blocks.
+        let tree = TreeBuilder::new("/r")
+            .links("x/one", 10, 10, 3, 3)
+            .links("x/two", 10, 10, 3, 3)
+            .build();
+        assert_eq!(tree.shared_outside(&[find(&tree, "x")]), 2);
+        assert_eq!(std::mem::size_of::<LinkGroup>(), 20);
     }
 
     #[test]

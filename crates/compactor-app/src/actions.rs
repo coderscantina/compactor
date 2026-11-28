@@ -17,7 +17,7 @@ use std::rc::Rc;
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
 use crate::access_hint::{GrantFullDiskAccess, HideAccessHint};
-use crate::basket::{OpenTrash, TogglePermanent};
+use crate::basket::{ClearBasket, OpenTrash, TogglePermanent};
 use crate::reclaimable::{
     CycleAgeFilter, LENS, LargestFiles, MarkAllReclaimable, OpenRulesFile, ShowBuiltinRules,
 };
@@ -295,6 +295,13 @@ pub const KEY_MAP: &[Binding] = &[
         hint: applies(When::Basket),
     },
     Binding {
+        action: new::<ClearBasket>,
+        keys: &[],
+        context: Some(WINDOW),
+        label: "Clear the basket",
+        hint: applies(When::Basket),
+    },
+    Binding {
         action: new::<OpenTrash>,
         keys: &[],
         context: Some(WINDOW),
@@ -559,9 +566,11 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// The strip's hints that apply to the selection and the focus, in key map order, as key glyphs
-/// and label.
-pub fn hints(selection: Selection) -> impl Iterator<Item = (&'static str, &'static str)> {
+/// A hint of the strip: key glyphs, label and the action a click on it runs.
+pub type StripHint = (&'static str, &'static str, fn() -> Box<dyn Action>);
+
+/// The strip's hints that apply to the selection and the focus, in key map order.
+pub fn hints(selection: Selection) -> impl Iterator<Item = StripHint> {
     KEY_MAP
         .iter()
         .filter(move |_| selection.focus != Focus::Dialog)
@@ -570,10 +579,14 @@ pub fn hints(selection: Selection) -> impl Iterator<Item = (&'static str, &'stat
             Some(BASKET) => selection.focus == Focus::Basket,
             _ => true,
         })
-        .filter_map(|binding| binding.hint.as_ref())
-        .filter(move |hint| hint.when.holds(selection))
-        .filter_map(|hint| hint.footer.as_ref())
-        .map(move |footer| (footer.keys, footer.label(selection)))
+        .filter_map(move |binding| {
+            let hint = binding
+                .hint
+                .as_ref()
+                .filter(|hint| hint.when.holds(selection))?;
+            let footer = hint.footer.as_ref()?;
+            Some((footer.keys, footer.label(selection), binding.action))
+        })
 }
 
 #[cfg(test)]
@@ -601,7 +614,11 @@ mod tests {
 
     #[test]
     fn strip_hints_act_on_the_selection_only() {
-        let labels = |selection| hints(selection).map(|(_, label)| label).collect::<Vec<_>>();
+        let labels = |selection| {
+            hints(selection)
+                .map(|(_, label, _)| label)
+                .collect::<Vec<_>>()
+        };
         let columns = Selection {
             focus: Focus::Columns,
             ..Selection::default()

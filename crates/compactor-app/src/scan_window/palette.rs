@@ -1,5 +1,5 @@
-//! The command palette (Cmd+K): every row of the key map with its shortcut, fuzzy matched on the
-//! label. Actions that don't apply to the selection or to where the keyboard was are shown
+//! The command palette (Cmd+K): every row of the key map with its shortcut, but for moving up
+//! and down, fuzzy matched on the label. Actions that don't apply to the selection or to where the keyboard was are shown
 //! disabled. Running one closes the palette, gives the keyboard back and dispatches the action
 //! from there, so it takes the same path as its key.
 
@@ -14,7 +14,7 @@ use gpui::{
 
 use super::ScanWindow;
 use super::overlay::{self, Kind};
-use crate::actions::{Binding, CommandPalette, KEY_MAP};
+use crate::actions::{Binding, CommandPalette, KEY_MAP, MoveDown, MoveUp};
 use crate::fuzzy::Matcher;
 use crate::theme::{self, Palette as Colors, ROW_HEIGHT};
 use crate::ui;
@@ -25,6 +25,11 @@ static COMMANDS: LazyLock<Vec<(&'static Binding, String)>> = LazyLock::new(|| {
     let mut commands: Vec<(&'static Binding, String)> = Vec::new();
     for binding in KEY_MAP {
         let name = (binding.action)().name();
+        // Moving a row is what the arrows do; as a command it would only lead the list.
+        let action = (binding.action)();
+        if action.as_any().is::<MoveDown>() || action.as_any().is::<MoveUp>() {
+            continue;
+        }
         let listed = commands
             .iter()
             .any(|(other, _)| other.label == binding.label && (other.action)().name() == name);

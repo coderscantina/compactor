@@ -230,6 +230,8 @@ pub struct Navigator {
     /// The last selected child of every folder the user selected in, to restore on return.
     remembered: HashMap<EntryId, EntryId>,
     held: Option<Held>,
+    /// Folders whose columns keep their order, see [`Navigator::keep_order`].
+    kept: Vec<EntryId>,
     /// Until the user moves, the selection follows the largest entry of the root column.
     moved: bool,
 }
@@ -243,6 +245,7 @@ impl Navigator {
             mode,
             remembered: HashMap::new(),
             held: None,
+            kept: Vec::new(),
             moved: false,
         };
         if !navigator.columns[0].is_empty() {
@@ -430,7 +433,7 @@ impl Navigator {
             let held = self.held.is_some();
             let column = &mut self.columns[index];
             let before = column.selected.map(|row| (row, column.selected_index));
-            if resort {
+            if resort && !self.kept.contains(&dir) {
                 column.resort(tree, self.mode);
             } else {
                 column.sync(tree);
@@ -463,6 +466,12 @@ impl Navigator {
         self.restore_held(tree);
         self.sync_preview(tree);
         shifts
+    }
+
+    /// Names the folders whose columns keep their order through the next refreshes, whatever
+    /// the sizes say, until this is called again.
+    pub fn keep_order(&mut self, dirs: Vec<EntryId>) {
+        self.kept = dirs;
     }
 
     /// Remembers the selections by name before a rescan replaces the entries below them.

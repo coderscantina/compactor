@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use compactor_scan::{EntryId, Kind, SizeMode, State, Tree};
-use gpui::{ClipboardItem, Context, Window};
+use gpui::{AppContext, ClipboardItem, Context, Window};
 
 use super::ScanWindow;
 use super::navigation::{Column, NOT_ACCOUNTED_FOR, Row};
@@ -88,7 +88,7 @@ impl ScanWindow {
     pub(super) fn open_in_terminal(
         &mut self,
         _: &OpenInTerminal,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let folder = {
@@ -101,9 +101,28 @@ impl ScanWindow {
                 }
             })
         };
-        if let Some(folder) = folder {
-            terminal::open(crate::prefs::terminal_app(cx), &folder);
-        }
+        let Some(folder) = folder else {
+            return;
+        };
+        let app = crate::prefs::terminal_app(cx).to_owned();
+        let asked = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            let name = app.clone();
+            let opened = cx
+                .background_spawn(async move { terminal::open(&name, &folder) })
+                .await;
+            if !opened {
+                cx.update(|cx| {
+                    crate::tell_in(
+                        Some(asked),
+                        &format!("{app} didn't open"),
+                        "Check the terminal app's name in the settings.",
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
@@ -133,7 +152,7 @@ impl ScanWindow {
     /// while it is open it is above their filter. The basket's dialogs take Esc before any of
     /// these.
     pub(super) fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_keys(cx)
+        if self.close_keys(window, cx)
             || self.close_overlay(window, cx)
             || self.close_lens(window, cx)
             || self.clear_filter(window, cx)

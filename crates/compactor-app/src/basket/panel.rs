@@ -183,7 +183,12 @@ impl BasketPanel {
             self.covered_dirs = covered;
             changed = true;
         }
-        let reclaimable = tree.reclaimable_total();
+        // A subtree rescan counts its reclaimable folders again; the figure waits for it.
+        let reclaimable = if window.holds_sizes() {
+            self.reclaimable
+        } else {
+            tree.reclaimable_total()
+        };
         if reclaimable != self.reclaimable {
             self.reclaimable = reclaimable;
             changed = true;
@@ -262,6 +267,14 @@ impl BasketPanel {
             window.focus(&columns, cx);
         }
         cx.notify();
+    }
+
+    /// After a dialog closed: an emptied panel has nothing to hold the keyboard for, so it goes
+    /// to the columns, such as after an Apply that started here.
+    pub(super) fn leave_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.basket.is_empty() {
+            self.focus_columns(window, cx);
+        }
     }
 
     fn back_to_columns(&mut self, _: &FocusBasket, window: &mut Window, cx: &mut Context<Self>) {

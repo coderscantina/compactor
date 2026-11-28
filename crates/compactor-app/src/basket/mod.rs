@@ -21,8 +21,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Entity, FocusHandle, Global, KeyBinding, Render, WeakEntity, Window, actions,
-    px,
+    App, AppContext, Context, Entity, FocusHandle, Global, KeyBinding, Render, WeakEntity, Window,
+    actions, px,
 };
 
 pub use apply::{Helper, HelperDelete};
@@ -40,7 +40,14 @@ use preview::Preview;
 
 actions!(
     basket,
-    [Confirm, Cancel, TogglePermanent, OpenTrash, EmptyTrash]
+    [
+        Confirm,
+        Cancel,
+        TogglePermanent,
+        OpenTrash,
+        EmptyTrash,
+        ClearBasket
+    ]
 );
 
 /// The key context of the basket's dialogs.
@@ -144,22 +151,24 @@ pub(crate) fn review(
 /// A view shown in one of the basket's dialogs.
 trait Dialogue: Render {
     fn focus(&self) -> &FocusHandle;
-    /// Whether a click outside may close it.
-    fn closable(&self) -> bool;
+    /// A click outside the dialog: what Esc does where stepping out is harmless, nothing where
+    /// it would stop or hide work.
+    fn click_outside(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 fn open<V: Dialogue>(view: Entity<V>, window: &mut Window, cx: &mut App) {
-    let (focus, closable) = {
-        let view = view.read(cx);
-        (view.focus().clone(), view.closable())
-    };
-    window.open_dialog(view.into(), px(480.), closable, &focus, cx);
+    let focus = view.read(cx).focus().clone();
+    let weak = view.downgrade();
+    let on_outside = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |view, cx| view.click_outside(window, cx));
+    });
+    window.open_dialog(view.into(), px(480.), on_outside, &focus, cx);
 }
 
-/// Opens the Trash in Finder. A failure goes to stderr.
-pub fn open_trash() {
+/// Opens the Trash in Finder, or says why not.
+pub fn open_trash(cx: &mut App) {
     if let Err(error) = crate::fs_ops::open_trash() {
-        eprintln!("compactor: open the Trash: {error}");
+        crate::tell("The Trash didn't open", &error.to_string(), cx);
     }
 }
 

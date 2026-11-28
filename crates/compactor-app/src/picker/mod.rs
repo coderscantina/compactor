@@ -14,9 +14,9 @@ use std::time::{Duration, SystemTime};
 use crate::root::Root;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions, div, point, prelude::FluentBuilder, px, relative, size,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, div, point, prelude::FluentBuilder, px, relative, size,
 };
 
 use crate::material;
@@ -231,6 +231,29 @@ impl Picker {
         }
     }
 
+    /// A character typed on the list starts a path: it goes to the field, which takes the
+    /// keyboard. j and k are bound to moving and never arrive here.
+    fn type_into_field(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.keystroke.modifiers;
+        let Some(typed) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+        if modifiers.platform || modifiers.control || typed.trim().is_empty() {
+            return;
+        }
+        self.field.update(cx, |field, cx| {
+            let text = format!("{}{typed}", field.text());
+            field.set_value(&text, window, cx);
+            field.focus(window, cx);
+        });
+        cx.stop_propagation();
+    }
+
     /// Scans `path`, or says why not under the list.
     fn scan(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
         let typed = self.field.read(cx).text().to_owned();
@@ -387,6 +410,7 @@ impl Render for Picker {
                     .on_action(cx.listener(Self::previous))
                     .on_action(cx.listener(Self::next))
                     .on_action(cx.listener(Self::confirm))
+                    .on_key_down(cx.listener(Self::type_into_field))
                     .pb(px(8.))
                     .children(rows),
             )

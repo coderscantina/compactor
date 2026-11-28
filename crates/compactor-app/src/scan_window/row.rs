@@ -47,6 +47,8 @@ pub struct RowData {
     pub size: u64,
     /// The share of the parent folder, 0 to 1.
     pub share: f32,
+    /// A folder the running scan hasn't read yet. Its size shows as a dash, not as 0 bytes.
+    pub pending: bool,
     pub state: State,
     /// A folder that opens in the next column.
     pub opens: bool,
@@ -73,6 +75,10 @@ const GAP: Pixels = px(6.);
 /// its longest name to show it whole. Two insets, two paddings, the gutter, three gaps, the icon,
 /// the size cell and the hairline; keep it in step with the constants above.
 pub const CHROME: Pixels = px(2. * 4. + 2. * 4. + 8. + 3. * 6. + 16. + 76. + 1.);
+
+/// The room a badge needs after the name to show its box and a few letters, its gap included.
+/// With less the row leaves its badges out.
+pub const BADGE_ROOM: Pixels = px(40.);
 
 /// One line: mark gutter, the Material icon of the file or folder or a state's icon, the name and its quiet notes, then the size in
 /// a fixed cell. The share of the parent is a 2 px rule along the bottom edge.
@@ -107,7 +113,7 @@ pub fn render(id: (&'static str, usize), row: RowData, palette: &Palette) -> Sta
             .map(IntoElement::into_any_element),
     };
     let shared = matches!(row.state, State::Linked | State::Cloned);
-    let sized = row.state == State::Ok || shared;
+    let sized = (row.state == State::Ok || shared) && !row.pending;
     let size = if sized {
         let size = ui::row_size(format::size(row.size), row.selected && row.focused, palette);
         if row.busy || row.synthetic || shared {

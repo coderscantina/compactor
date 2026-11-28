@@ -45,7 +45,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::root::{Dialogs, Root};
-use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Tree};
+use compactor_scan::{Entry, EntryId, Event, JobId, Scan, ScanOptions, SizeMode, Sizes, Tree};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Styled,
@@ -130,6 +130,10 @@ pub struct ScanWindow {
     navigator: Navigator,
     /// Running jobs and what each rescans.
     jobs: HashMap<JobId, EntryId>,
+    /// What each running subtree rescan's target measured before it started. Its row, its
+    /// ancestors and the total keep showing that until the rescan has caught up, so no figure
+    /// drops and climbs back.
+    held: HashMap<JobId, Sizes>,
     /// The running full scan, of the root.
     full_scan: Option<JobId>,
     started: Instant,
@@ -154,6 +158,11 @@ pub struct ScanWindow {
     detail: detail::Detail,
     /// The keys card is open.
     keys_open: bool,
+    /// The card's own focus while it is open, so no key reaches the rows behind it.
+    keys_focus: FocusHandle,
+    /// What had the keyboard before the card opened.
+    keys_back: Option<FocusHandle>,
+    keys_scroll: ScrollHandle,
     pub(crate) reclaimable: Reclaimable,
     /// The palette, find or go to path, when one is open.
     overlay: Option<overlay::Overlay>,
@@ -200,6 +209,7 @@ impl ScanWindow {
             root_name,
             navigator,
             jobs: HashMap::from([(job, root)]),
+            held: HashMap::new(),
             full_scan: Some(job),
             started: Instant::now(),
             finished: None,
@@ -219,6 +229,9 @@ impl ScanWindow {
             basket: BasketSlot::default(),
             detail: detail::Detail::default(),
             keys_open: false,
+            keys_focus: cx.focus_handle(),
+            keys_back: None,
+            keys_scroll: ScrollHandle::new(),
             reclaimable,
             overlay: None,
             filter: None,
@@ -266,6 +279,68 @@ impl ScanWindow {
         self.jobs.values().any(|target| *target == id)
     }
 
+    /// What to add to the tree's size of `id` while rescans below it run: for each one, what its
+    /// target measured before less what the rescan has counted so far.
+    pub fn held_size(&self, tree: &Tree, id: EntryId, mode: SizeMode) -> u64 {
+        self.held
+            .iter()
+            .filter_map(|(job, before)| {
+                let target = *self.jobs.get(job)?;
+                let counted = tree.entry(target)?.size(mode);
+                let missing = before.get(mode).saturating_sub(counted);
+                let mut at = Some(target);
+                while let Some(here) = at {
+                    if here == id {
+                        return Some(missing);
+                    }
+                    at = tree.entry(here)?.parent();
+                }
+                None
+            })
+            .sum()
+    }
+
+    /// Whether a running rescan has `id` or a folder above it as its target.
+    fn rescan_covers(&self, tree: &Tree, id: EntryId) -> bool {
+        let mut at = Some(id);
+        while let Some(here) = at {
+            if self.is_busy(here) {
+                return true;
+            }
+            at = tree.entry(here).and_then(|entry| entry.parent());
+        }
+        false
+    }
+
+    /// The folders above the targets of the running subtree rescans. Their columns keep their
+    /// order, as their rows keep their figures, so a rescanned row doesn't sink and come back.
+    fn held_dirs(&self, tree: &Tree) -> Vec<EntryId> {
+        self.held
+            .keys()
+            .filter_map(|job| self.jobs.get(job))
+            .flat_map(|target| {
+                std::iter::successors(tree.entry(*target).and_then(|entry| entry.parent()), |id| {
+                    tree.entry(*id).and_then(|entry| entry.parent())
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a subtree rescan runs, so figures that count it are behind.
+    pub fn holds_sizes(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Whether a scan or rescan runs and this folder has nothing counted yet, so its size isn't
+    /// known. An empty folder outside a rescan reads the same until the rescan ends.
+    pub fn is_pending(&self, tree: &Tree, entry: Entry<'_>) -> bool {
+        self.is_scanning()
+            && entry.kind() == compactor_scan::Kind::Directory
+            && entry.state() == compactor_scan::State::Ok
+            && entry.sizes() == Sizes::default()
+            && tree.children(entry.id()).next().is_none()
+    }
+
     /// Whether any scan or rescan runs.
     pub fn is_scanning(&self) -> bool {
         !self.jobs.is_empty()
@@ -291,6 +366,12 @@ impl ScanWindow {
         let moved = self.navigator.navigate_to(&self.scan.read(), id);
         if moved {
             self.after_move(cx);
+            // A jump opens columns the user didn't walk through; each shows its selected row.
+            for (column, (_, list)) in self.navigator.columns().iter().zip(&self.lists) {
+                if let Some(index) = column.selected_index() {
+                    list.scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+            }
         }
         moved
     }
@@ -306,17 +387,25 @@ impl ScanWindow {
 
     /// Rescans an entry: a folder's subtree, a file's own entry, or the root as a full scan.
     pub fn rescan(&mut self, id: EntryId, cx: &mut Context<Self>) {
-        let root = {
+        let (root, before) = {
             let tree = self.scan.read();
-            if tree.entry(id).is_none() {
+            let Some(entry) = tree.entry(id) else {
+                return;
+            };
+            // A rescan that already covers this entry answers the request.
+            if self.rescan_covers(&tree, id) {
                 return;
             }
+            let before = entry.sizes();
             self.navigator.hold_place(&tree);
-            tree.root()
+            (tree.root(), before)
         };
         self.reclaimable.reload(&mut self.scan);
         let job = self.scan.rescan(id);
         self.jobs.insert(job, id);
+        if id != root {
+            self.held.insert(job, before);
+        }
         if id == root {
             self.full_scan = Some(job);
             self.started = Instant::now();
@@ -378,6 +467,7 @@ impl ScanWindow {
         for event in events {
             if let Event::Done { job, .. } = event {
                 self.jobs.remove(job);
+                self.held.remove(job);
                 if self.full_scan == Some(*job) {
                     self.full_scan = None;
                     self.finished = Some(self.started.elapsed());
@@ -400,6 +490,7 @@ impl ScanWindow {
         let resort = self.resort_due || self.last_sort.elapsed() >= RESORT_INTERVAL;
         let shifts = {
             let tree = self.scan.read();
+            self.navigator.keep_order(self.held_dirs(&tree));
             let shifts = self.navigator.refresh(&tree, resort);
             if self.jobs.is_empty() {
                 self.navigator.release_place(&tree);
@@ -635,7 +726,8 @@ impl Render for ScanWindow {
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::review_basket))
             .on_action(cx.listener(Self::toggle_permanent))
-            .on_action(|_: &OpenTrash, _, _| crate::basket::open_trash())
+            .on_action(cx.listener(Self::clear_basket))
+            .on_action(|_: &OpenTrash, _, cx| crate::basket::open_trash(cx))
             .on_action(|_: &GrantFullDiskAccess, _, cx| crate::access_hint::grant(cx))
             .on_action(|_: &HideAccessHint, _, cx| crate::access_hint::hide(cx))
             .on_action(cx.listener(Self::toggle_lens))

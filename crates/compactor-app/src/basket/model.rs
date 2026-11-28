@@ -204,7 +204,10 @@ impl Basket {
         changed
     }
 
+    /// An emptied basket also forgets the switch to a permanent delete, so the next basket starts
+    /// with the Trash again.
     fn reindex(&mut self) {
+        self.permanent &= !self.items.is_empty();
         self.ids = self.items.iter().filter_map(|item| item.id).collect();
     }
 }
@@ -351,6 +354,9 @@ mod tests {
             destinations(&basket),
             [Destination::Permanent, Destination::Permanent]
         );
+        // An emptied basket starts over with the Trash.
+        basket.clear();
+        assert!(!basket.permanent());
     }
 
     #[test]

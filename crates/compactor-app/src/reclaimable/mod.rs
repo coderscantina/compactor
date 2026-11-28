@@ -234,6 +234,7 @@ impl ScanWindow {
             return;
         }
         let lens = lens::Lens::new(kind, cx);
+        self.drop_overlay(cx);
         window.focus(&lens.focus, cx);
         self.reclaimable.overlay = Some(Overlay::Lens(lens));
         cx.notify();
@@ -246,6 +247,7 @@ impl ScanWindow {
         cx: &mut Context<Self>,
     ) {
         let view = rules_view::RulesView::new(cx);
+        self.drop_overlay(cx);
         window.focus(&view.focus, cx);
         self.reclaimable.overlay = Some(Overlay::Rules(view));
         cx.notify();

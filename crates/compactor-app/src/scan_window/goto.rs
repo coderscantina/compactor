@@ -28,6 +28,15 @@ pub fn expand(text: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// What the field should read instead of `text`, when a path that starts with `/` or `~` was
+/// typed or pasted right after the untouched `prefill`: that path alone, so it starts over as
+/// in a shell.
+pub fn restart<'a>(prefill: &str, text: &'a str) -> Option<&'a str> {
+    let typed = text.strip_prefix(prefill)?;
+    let starts_over = typed.starts_with('/') || typed == "~" || typed.starts_with("~/");
+    (!prefill.is_empty() && starts_over).then_some(typed)
+}
+
 /// `path` with the home folder written as `~`.
 pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
@@ -216,15 +225,27 @@ const CANDIDATES: usize = 8;
 
 pub(super) struct GoTo {
     pub(super) input: Entity<TextField>,
+    /// What the field opened with, until the first edit.
+    pub(super) prefill: Option<String>,
+    /// A folder outside this scan that Enter was pressed on. A second Enter scans it.
+    outside: Option<PathBuf>,
     error: Option<String>,
+    /// The message is an offer, such as scanning a folder outside this scan, not a failure.
+    offer: bool,
     candidates: Vec<Candidate>,
     _field: Subscription,
 }
 
 impl GoTo {
-    pub(super) fn edited(&mut self) {
+    /// After an edit to `text`. Returns what the field should read instead, when the edit
+    /// starts a new path right after the prefill.
+    pub(super) fn edited(&mut self, text: &str) -> Option<String> {
         self.error = None;
+        self.offer = false;
+        self.outside = None;
         self.candidates.clear();
+        let prefill = self.prefill.take()?;
+        restart(&prefill, text).map(str::to_owned)
     }
 
     pub(super) fn describe(&self, cx: &App) -> String {
@@ -242,7 +263,12 @@ impl GoTo {
 
     pub(super) fn render(&self, colors: &Colors) -> Option<AnyElement> {
         if let Some(error) = &self.error {
-            return Some(overlay::note(error.clone(), colors.danger).into_any_element());
+            let ink = if self.offer {
+                colors.muted
+            } else {
+                colors.danger
+            };
+            return Some(overlay::note(error.clone(), ink).into_any_element());
         }
         if self.candidates.is_empty() {
             return None;
@@ -309,7 +335,10 @@ impl ScanWindow {
         let (input, field) = overlay::field("A path, such as ~/Library/Caches", &start, window, cx);
         let goto = GoTo {
             input,
+            prefill: Some(start),
+            outside: None,
             error: None,
+            offer: false,
             candidates: Vec::new(),
             _field: field,
         };
@@ -346,13 +375,44 @@ impl ScanWindow {
             return;
         };
         let text = overlay::text(&goto.input, cx);
+        let pending = goto.outside.take();
         if text.trim().is_empty() {
             return;
         }
         let home = home();
+        let typed = expand(text.trim(), &home);
+        // A relative path starts at the scan's root, as it does when it resolves.
+        let target = {
+            let tree = self.scan.read();
+            tree.path(tree.root()).unwrap_or_default().join(&typed)
+        };
+        // The second Enter on a folder outside this scan.
+        if let Some(folder) = pending {
+            match crate::scan(&folder, cx) {
+                Ok(()) => {
+                    self.close_overlay(window, cx);
+                }
+                Err(error) => {
+                    if let Some(goto) = self.goto_mut() {
+                        goto.offer = false;
+                        goto.error = Some(format!("{} can't be scanned: {error}", typed.display()));
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let mut outside = None;
         let found = {
             let tree = self.scan.read();
-            resolve(&tree, &expand(text.trim(), &home)).map_err(|miss| match miss {
+            resolve(&tree, &typed).map_err(|miss| match miss {
+                Miss::Outside if target.is_dir() => {
+                    outside = Some(target.clone());
+                    format!(
+                        "Outside this scan of {}. Enter scans it in a new window.",
+                        tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
+                    )
+                }
                 Miss::Outside => format!(
                     "Outside this scan of {}",
                     tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
@@ -373,6 +433,8 @@ impl ScanWindow {
             Err(error) => {
                 if let Some(goto) = self.goto_mut() {
                     goto.error = Some(error);
+                    goto.offer = outside.is_some();
+                    goto.outside = outside;
                     goto.candidates.clear();
                 }
                 cx.notify();
@@ -401,6 +463,22 @@ mod tests {
 
     fn path_of(tree: &Tree, id: EntryId) -> String {
         tree.path(id).unwrap().display().to_string()
+    }
+
+    #[test]
+    fn a_path_typed_right_after_the_prefill_starts_over() {
+        assert_eq!(restart("~/Development/", "~/Development//"), Some("/"));
+        assert_eq!(restart("~/Development/", "~/Development/~"), Some("~"));
+        assert_eq!(
+            restart("~/Development/", "~/Development//etc/hosts"),
+            Some("/etc/hosts")
+        );
+        assert_eq!(restart("~/Development/", "~/Development/~/x"), Some("~/x"));
+        assert_eq!(restart("~/Development/", "~/Development/~tmp"), None);
+        assert_eq!(restart("~/Development/", "~/Development/a"), None);
+        // Later in the path both are ordinary characters, so a folder named `~` resolves.
+        assert_eq!(restart("~/Development/", "~/Development/a/~"), None);
+        assert_eq!(restart("", "/"), None);
     }
 
     #[test]
