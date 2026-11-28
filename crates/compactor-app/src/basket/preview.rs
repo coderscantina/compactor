@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use compactor_scan::{EntryId, Sizes, Volume};
 
-use crate::root::{DIALOG_FRAME, Dialogs};
+use crate::root::{DIALOG_FRAME, Dialogs, Tooltip};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Rgba, ScrollHandle, SharedString,
@@ -571,8 +571,11 @@ impl Preview {
                         Destination::Permanent => ("Delete for good", false),
                     },
                 };
+                let path: SharedString = item.path.display().to_string().into();
                 Some(
                     div()
+                        .id(("review-item", index))
+                        .tooltip(move |_, cx| Tooltip::view(path.clone(), cx))
                         .w_full()
                         .h(BASKET_ROW_HEIGHT)
                         .flex()
@@ -635,7 +638,13 @@ impl Preview {
         let mode_label = mode_label(panel.size_mode());
         // The list gives way to the figures and buttons in a short window.
         let room = (window.viewport_size().height - px(330.)).max(BASKET_ROW_HEIGHT * 2.);
-        let height = (BASKET_ROW_HEIGHT * figures.count as f32).min(room);
+        let full = BASKET_ROW_HEIGHT * figures.count as f32;
+        // A list that doesn't fit ends half a row in, which shows that it scrolls.
+        let height = if full > room {
+            BASKET_ROW_HEIGHT * ((room / BASKET_ROW_HEIGHT).floor() + 0.5)
+        } else {
+            full
+        };
         // Blocks a path outside the basket keeps aren't freed, so the figures are upper bounds.
         let at_most = |freed: u64| {
             if self.shared > 0 && freed > 0 {
@@ -698,8 +707,9 @@ impl Preview {
         };
         if !self.recent.is_empty() {
             stage = stage.child(note(format!(
-                "{} changed in the last 7 days.",
-                format::items(self.recent.len() as u64)
+                "{} changed in the last 7 days, so {} may still be in use.",
+                format::items(self.recent.len() as u64),
+                if self.recent.len() == 1 { "it" } else { "they" },
             )));
         }
         match self.shared {
@@ -927,12 +937,14 @@ impl Preview {
                     palette,
                 ));
         }
-        if let Some((before, now)) = report.free {
-            let label = match now.checked_sub(before).filter(|gained| *gained > 0) {
-                Some(gained) => format!("Free space now, up {}", format::size(gained)),
-                None => "Free space now".to_string(),
-            };
-            figures = figures.child(parts::figure_line(label, format::size(now), palette));
+        if let Some((_, now)) = report.free {
+            // No "up N": APFS hands space back with a delay and other apps write meanwhile, so
+            // the difference would argue with the sizes above it.
+            figures = figures.child(parts::figure_line(
+                "Free space now",
+                format::size(now),
+                palette,
+            ));
         }
         let mut stage = div()
             .flex()

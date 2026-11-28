@@ -687,7 +687,8 @@ impl Tree {
 
     /// How many of the files inside `items` share their blocks with a path outside all of them,
     /// as hard links or full clones: deleting the items frees less than their size by those
-    /// files.
+    /// files. A linked or cloned file the scan saw at one path only has its twin outside the
+    /// scan, such as pnpm's store, and counts too.
     pub fn shared_outside(&self, items: &[EntryId]) -> usize {
         let items: std::collections::HashSet<u32> = items
             .iter()
@@ -705,8 +706,11 @@ impl Tree {
         };
         self.groups
             .iter()
-            .filter(|group| group.first != NONE && group.first != group.last_or_next_vacant)
+            .filter(|group| group.first != NONE)
             .map(|group| {
+                if group.first == group.last_or_next_vacant {
+                    return usize::from(inside(group.first));
+                }
                 let mut path = group.first;
                 let mut within = 0;
                 let mut outside = false;
@@ -1474,6 +1478,17 @@ pub(crate) mod tests {
         assert_eq!(tree.shared_outside(&[x]), 1);
         assert_eq!(tree.shared_outside(&[x, y]), 0);
         assert_eq!(tree.shared_outside(&[find(&tree, "x/a")]), 1);
+    }
+
+    #[test]
+    fn shared_outside_counts_a_file_whose_twin_is_outside_the_scan() {
+        let tree = TreeBuilder::new("/r")
+            .hard_link("x/one", 10, 10, 3)
+            .clone_file("x/a", 10, 10, 9)
+            .file("x/plain", 10, 10)
+            .build();
+        assert_eq!(tree.shared_outside(&[find(&tree, "x")]), 2);
+        assert_eq!(tree.shared_outside(&[find(&tree, "x/plain")]), 0);
     }
 
     #[test]

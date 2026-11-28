@@ -230,6 +230,8 @@ pub(super) struct GoTo {
     /// A folder outside this scan that Enter was pressed on. A second Enter scans it.
     outside: Option<PathBuf>,
     error: Option<String>,
+    /// The message is an offer, such as scanning a folder outside this scan, not a failure.
+    offer: bool,
     candidates: Vec<Candidate>,
     _field: Subscription,
 }
@@ -239,6 +241,7 @@ impl GoTo {
     /// starts a new path right after the prefill.
     pub(super) fn edited(&mut self, text: &str) -> Option<String> {
         self.error = None;
+        self.offer = false;
         self.outside = None;
         self.candidates.clear();
         let prefill = self.prefill.take()?;
@@ -260,7 +263,12 @@ impl GoTo {
 
     pub(super) fn render(&self, colors: &Colors) -> Option<AnyElement> {
         if let Some(error) = &self.error {
-            return Some(overlay::note(error.clone(), colors.danger).into_any_element());
+            let ink = if self.offer {
+                colors.muted
+            } else {
+                colors.danger
+            };
+            return Some(overlay::note(error.clone(), ink).into_any_element());
         }
         if self.candidates.is_empty() {
             return None;
@@ -330,6 +338,7 @@ impl ScanWindow {
             prefill: Some(start),
             outside: None,
             error: None,
+            offer: false,
             candidates: Vec::new(),
             _field: field,
         };
@@ -366,19 +375,26 @@ impl ScanWindow {
             return;
         };
         let text = overlay::text(&goto.input, cx);
+        let pending = goto.outside.take();
         if text.trim().is_empty() {
             return;
         }
         let home = home();
         let typed = expand(text.trim(), &home);
+        // A relative path starts at the scan's root, as it does when it resolves.
+        let target = {
+            let tree = self.scan.read();
+            tree.path(tree.root()).unwrap_or_default().join(&typed)
+        };
         // The second Enter on a folder outside this scan.
-        if let Some(folder) = goto.outside.take() {
+        if let Some(folder) = pending {
             match crate::scan(&folder, cx) {
                 Ok(()) => {
                     self.close_overlay(window, cx);
                 }
                 Err(error) => {
                     if let Some(goto) = self.goto_mut() {
+                        goto.offer = false;
                         goto.error = Some(format!("{} can't be scanned: {error}", typed.display()));
                     }
                     cx.notify();
@@ -390,8 +406,8 @@ impl ScanWindow {
         let found = {
             let tree = self.scan.read();
             resolve(&tree, &typed).map_err(|miss| match miss {
-                Miss::Outside if typed.is_dir() => {
-                    outside = Some(typed.clone());
+                Miss::Outside if target.is_dir() => {
+                    outside = Some(target.clone());
                     format!(
                         "Outside this scan of {}. Enter scans it in a new window.",
                         tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
@@ -417,6 +433,7 @@ impl ScanWindow {
             Err(error) => {
                 if let Some(goto) = self.goto_mut() {
                     goto.error = Some(error);
+                    goto.offer = outside.is_some();
                     goto.outside = outside;
                     goto.candidates.clear();
                 }
