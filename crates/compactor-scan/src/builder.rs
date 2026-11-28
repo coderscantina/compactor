@@ -63,6 +63,18 @@ impl TreeBuilder {
         self.leaf(path.as_ref(), Kind::File, disk, logical, 2, Some(file))
     }
 
+    /// A path of the hard-linked file `file`, which has `links` paths in all, in the scan or not.
+    pub fn links(
+        self,
+        path: impl AsRef<Path>,
+        disk: u64,
+        logical: u64,
+        file: u64,
+        links: u64,
+    ) -> Self {
+        self.leaf(path.as_ref(), Kind::File, disk, logical, links, Some(file))
+    }
+
     /// A file last modified at `modified`. Directories created for it take that time too, as the
     /// newest below them.
     pub fn dated_file(

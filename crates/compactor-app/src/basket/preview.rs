@@ -763,6 +763,8 @@ impl Preview {
         }
         // With nothing left for the Trash the switch has nothing to change, so it reads on.
         let settled = self.settled(&figures, cx);
+        // From the last frame's layout, which is when the offsets were measured.
+        let below = self.body.max_offset().y + self.body.offset().y > px(1.);
         // The switch and the buttons stay in view; what is above them scrolls in a short window.
         div()
             .flex()
@@ -778,6 +780,20 @@ impl Preview {
                     .track_scroll(&self.body)
                     .child(stage),
             )
+            // Figures and notes can sit below the fold in a short window; Apply shouldn't be
+            // pressed past them unseen.
+            .when(below, |review| {
+                review.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(TEXT_SM)
+                        .text_color(palette.muted)
+                        .child(ui::kbd("↓", palette))
+                        .child("More below"),
+                )
+            })
             .child(
                 div()
                     .id("permanent")
