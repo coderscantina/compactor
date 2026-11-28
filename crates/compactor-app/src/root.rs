@@ -1,6 +1,7 @@
 //! The root view of every window: the window's own view, the window-wide text style and the one
 //! dialog the basket shows above the view.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -21,6 +22,9 @@ const PADDING: gpui::Pixels = px(16.);
 /// What a dialog's frame takes of the window's height: both margins, both paddings, the border.
 pub const DIALOG_FRAME: gpui::Pixels = px(2. * 16. + 2. * 16. + 2.);
 
+/// What a click outside a dialog runs.
+pub type OnOutside = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct Root {
     view: AnyView,
     dialog: Option<Dialog>,
@@ -31,8 +35,8 @@ pub struct Root {
 struct Dialog {
     view: AnyView,
     width: gpui::Pixels,
-    /// Whether a click outside the dialog closes it.
-    closable: bool,
+    /// What a click outside the dialog does. The dialog decides, as it does for Esc.
+    on_outside: OnOutside,
     /// Where focus returns when the dialog closes.
     restore: Option<FocusHandle>,
     serial: usize,
@@ -56,7 +60,7 @@ impl Root {
         &mut self,
         view: AnyView,
         width: gpui::Pixels,
-        closable: bool,
+        on_outside: OnOutside,
         focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,7 +74,7 @@ impl Root {
         self.dialog = Some(Dialog {
             view,
             width,
-            closable,
+            on_outside,
             restore,
             serial: self.serial,
             closing: false,
@@ -113,7 +117,7 @@ impl Root {
         let viewport = window.viewport_size();
         let width = dialog.width.min((viewport.width - MARGIN * 2.).max(px(0.)));
         let closing = dialog.closing;
-        let closable = dialog.closable;
+        let on_outside = dialog.on_outside.clone();
         let scrim = match palette.mode {
             Mode::Dark => hsla(0., 0., 0., 0.2),
             Mode::Light => hsla(0., 0., 0., 0.05),
@@ -164,8 +168,8 @@ impl Root {
                         // The strip under the title bar moves the window, as the header does.
                         if event.position.y < TITLE_BAR_HEIGHT {
                             window.start_window_move();
-                        } else if closable {
-                            window.close_dialog(cx);
+                        } else {
+                            on_outside(window, cx);
                         }
                     })
             })
@@ -228,13 +232,13 @@ impl Render for Root {
 
 /// The dialog of a window's [`Root`].
 pub trait Dialogs {
-    /// Shows `view` above the window's view and focuses `focus`. A click outside closes it when
-    /// `closable`. Replaces a dialog already open.
+    /// Shows `view` above the window's view and focuses `focus`. A click outside runs
+    /// `on_outside`. Replaces a dialog already open.
     fn open_dialog(
         &mut self,
         view: AnyView,
         width: gpui::Pixels,
-        closable: bool,
+        on_outside: OnOutside,
         focus: &FocusHandle,
         cx: &mut App,
     );
@@ -252,13 +256,13 @@ impl Dialogs for Window {
         &mut self,
         view: AnyView,
         width: gpui::Pixels,
-        closable: bool,
+        on_outside: OnOutside,
         focus: &FocusHandle,
         cx: &mut App,
     ) {
         if let Some(root) = root_of(self) {
             root.update(cx, |root, cx| {
-                root.open(view, width, closable, focus, self, cx)
+                root.open(view, width, on_outside, focus, self, cx)
             });
         }
     }

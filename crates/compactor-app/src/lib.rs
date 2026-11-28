@@ -167,8 +167,14 @@ pub fn bring_forward(handle: AnyWindowHandle, cx: &mut App) {
 /// Tells the user that something they asked for didn't happen, as an alert on the front window,
 /// or on any window while another app is in front. Without a window it goes to stderr.
 pub fn tell(message: &str, detail: &str, cx: &mut App) {
-    let window = cx
-        .active_window()
+    tell_in(None, message, detail, cx);
+}
+
+/// [`tell`] on the window that asked, when it is still open.
+pub fn tell_in(asked: Option<AnyWindowHandle>, message: &str, detail: &str, cx: &mut App) {
+    let window = asked
+        .filter(|asked| cx.windows().contains(asked))
+        .or_else(|| cx.active_window())
         .or_else(|| cx.windows().into_iter().next());
     let shown = window.is_some_and(|handle| {
         handle

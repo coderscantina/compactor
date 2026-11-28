@@ -57,8 +57,8 @@ impl Dialogue for Notice {
         &self.focus
     }
 
-    fn closable(&self) -> bool {
-        true
+    fn click_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(&Cancel, window, cx);
     }
 }
 

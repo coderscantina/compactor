@@ -227,6 +227,8 @@ pub(super) struct GoTo {
     pub(super) input: Entity<TextField>,
     /// What the field opened with, until the first edit.
     pub(super) prefill: Option<String>,
+    /// A folder outside this scan that Enter was pressed on. A second Enter scans it.
+    outside: Option<PathBuf>,
     error: Option<String>,
     candidates: Vec<Candidate>,
     _field: Subscription,
@@ -237,6 +239,7 @@ impl GoTo {
     /// starts a new path right after the prefill.
     pub(super) fn edited(&mut self, text: &str) -> Option<String> {
         self.error = None;
+        self.outside = None;
         self.candidates.clear();
         let prefill = self.prefill.take()?;
         restart(&prefill, text).map(str::to_owned)
@@ -325,6 +328,7 @@ impl ScanWindow {
         let goto = GoTo {
             input,
             prefill: Some(start),
+            outside: None,
             error: None,
             candidates: Vec::new(),
             _field: field,
@@ -366,9 +370,33 @@ impl ScanWindow {
             return;
         }
         let home = home();
+        let typed = expand(text.trim(), &home);
+        // The second Enter on a folder outside this scan.
+        if let Some(folder) = goto.outside.take() {
+            match crate::scan(&folder, cx) {
+                Ok(()) => {
+                    self.close_overlay(window, cx);
+                }
+                Err(error) => {
+                    if let Some(goto) = self.goto_mut() {
+                        goto.error = Some(format!("{} can't be scanned: {error}", typed.display()));
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let mut outside = None;
         let found = {
             let tree = self.scan.read();
-            resolve(&tree, &expand(text.trim(), &home)).map_err(|miss| match miss {
+            resolve(&tree, &typed).map_err(|miss| match miss {
+                Miss::Outside if typed.is_dir() => {
+                    outside = Some(typed.clone());
+                    format!(
+                        "Outside this scan of {}. Enter scans it in a new window.",
+                        tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
+                    )
+                }
                 Miss::Outside => format!(
                     "Outside this scan of {}",
                     tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
@@ -389,6 +417,7 @@ impl ScanWindow {
             Err(error) => {
                 if let Some(goto) = self.goto_mut() {
                     goto.error = Some(error);
+                    goto.outside = outside;
                     goto.candidates.clear();
                 }
                 cx.notify();

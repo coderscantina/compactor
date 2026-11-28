@@ -88,7 +88,7 @@ impl ScanWindow {
     pub(super) fn open_in_terminal(
         &mut self,
         _: &OpenInTerminal,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let folder = {
@@ -105,6 +105,7 @@ impl ScanWindow {
             return;
         };
         let app = crate::prefs::terminal_app(cx).to_owned();
+        let asked = window.window_handle();
         cx.spawn(async move |_, cx| {
             let name = app.clone();
             let opened = cx
@@ -112,7 +113,8 @@ impl ScanWindow {
                 .await;
             if !opened {
                 cx.update(|cx| {
-                    crate::tell(
+                    crate::tell_in(
+                        Some(asked),
                         &format!("{app} didn't open"),
                         "Check the terminal app's name in the settings.",
                         cx,

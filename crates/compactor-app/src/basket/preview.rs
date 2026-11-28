@@ -22,8 +22,9 @@ use compactor_scan::{EntryId, Sizes, Volume};
 use crate::root::{DIALOG_FRAME, Dialogs};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
+    IntoElement, KeyDownEvent, ParentElement, Render, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::apply::{self, Helper, Job, Outcome, Skip};
@@ -69,6 +70,10 @@ pub struct Preview {
     /// When items changed in the last 7 days last changed.
     recent: HashMap<PathBuf, SystemTime>,
     stage: Stage,
+    /// The review's item list, which Up and Down scroll.
+    list: UniformListScrollHandle,
+    /// What scrolls above the pinned switch and buttons in a short window.
+    body: ScrollHandle,
     focus: FocusHandle,
     _apply: Option<Task<()>>,
 }
@@ -171,6 +176,8 @@ impl Preview {
             recent,
             helper: super::helper(cx),
             stage: Stage::Review,
+            list: UniformListScrollHandle::new(),
+            body: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _apply: None,
         }
@@ -232,6 +239,33 @@ impl Preview {
             }
         }
         figures
+    }
+
+    /// Up, Down, j and k scroll the review's list by a row, Page Up and Page Down by five. At
+    /// the list's end they scroll what is around it, down to the notes in a short window.
+    fn scroll_list(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Review) {
+            return;
+        }
+        let rows = match event.keystroke.key.as_str() {
+            "up" | "k" => 1.,
+            "down" | "j" => -1.,
+            "pageup" => 5.,
+            "pagedown" => -5.,
+            _ => return,
+        };
+        let list = self.list.0.borrow().base_handle.clone();
+        for scroll in [&list, &self.body] {
+            let mut offset = scroll.offset();
+            let lowest = -scroll.max_offset().y;
+            let top = (offset.y + BASKET_ROW_HEIGHT * rows).clamp(lowest, px(0.));
+            if top != offset.y {
+                offset.y = top;
+                scroll.set_offset(offset);
+                break;
+            }
+        }
+        cx.notify();
     }
 
     /// Closes the dialog, which gives the keyboard back to where the review started.
@@ -603,7 +637,13 @@ impl Preview {
         let room = (window.viewport_size().height - px(330.)).max(BASKET_ROW_HEIGHT * 2.);
         let height = (BASKET_ROW_HEIGHT * figures.count as f32).min(room);
         // Blocks a path outside the basket keeps aren't freed, so the figures are upper bounds.
-        let at_most = if self.shared > 0 { ", at most" } else { "" };
+        let at_most = |freed: u64| {
+            if self.shared > 0 && freed > 0 {
+                ", at most"
+            } else {
+                ""
+            }
+        };
         let mut stage = div()
             .flex()
             .flex_col()
@@ -624,6 +664,7 @@ impl Preview {
                         figures.count,
                         cx.processor(Self::item_rows),
                     )
+                    .track_scroll(&self.list)
                     .w_full()
                     .h(height),
                 ),
@@ -634,13 +675,16 @@ impl Preview {
                     .flex_col()
                     .gap(px(6.))
                     .child(parts::figure_line(
-                        format!("Free right away{at_most}"),
+                        format!("Free right away{}", at_most(figures.now)),
                         format::size(figures.now),
                         palette,
                     ))
                     .when(figures.trash_count > 0, |lines| {
                         lines.child(parts::figure_line(
-                            format!("Free after emptying the Trash{at_most}"),
+                            format!(
+                                "Free after emptying the Trash{}",
+                                at_most(figures.after_trash)
+                            ),
                             format::size(figures.after_trash),
                             palette,
                         ))
@@ -721,6 +765,7 @@ impl Preview {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.body)
                     .child(stage),
             )
             .child(
@@ -843,12 +888,11 @@ impl Preview {
         let (trashed, deleted) = (report.trashed, report.deleted);
         let headline = if let Some(refused) = &report.refused {
             refused.clone()
-        } else if deleted.0 > 0 && report.shared {
-            format!("Deleted {}", format::items(deleted.0 as u64))
         } else if deleted.0 > 0 {
-            format!("Freed {}", format::size(deleted.1))
+            // Not "Freed": a hard link or clone outside the scan may keep the blocks.
+            format!("Deleted {}", format::items(deleted.0 as u64))
         } else if trashed.0 > 0 {
-            format!("Moved {} to the Trash", format::size(trashed.1))
+            format!("Moved {} to the Trash", format::items(trashed.0 as u64))
         } else if report.stopped > 0 || report.failed.iter().any(|(_, reason)| reason == "Stopped")
         {
             "Stopped".into()
@@ -903,14 +947,10 @@ impl Preview {
             )
             .child(figures);
         if report.shared && deleted.0 + trashed.0 > 0 {
-            stage = stage.child(
-                div()
-                    .text_size(TEXT_SM)
-                    .text_color(palette.muted)
-                    .child(
-                        "Some of it shares its blocks with files that stay, so less than its                          size was freed.",
-                    ),
-            );
+            stage = stage.child(div().text_size(TEXT_SM).text_color(palette.muted).child(
+                "Some of it shares its blocks with files that stay, so less than the \
+                         sizes shown was freed.",
+            ));
         }
         if !report.failed.is_empty() {
             stage = stage.child(problems(
@@ -1004,8 +1044,8 @@ impl Preview {
                     )),
             )
             .child(div().text_color(palette.text).child(format!(
-                "This frees {} right away. Only what this basket moved to the Trash is deleted, \
-                 the rest of the Trash stays.",
+                "This frees up to {} right away. Only what this basket moved to the Trash is \
+                 deleted, the rest of the Trash stays.",
                 format::size(size)
             )))
             .child(buttons(
@@ -1028,8 +1068,11 @@ impl Dialogue for Preview {
         &self.focus
     }
 
-    fn closable(&self) -> bool {
-        matches!(self.stage, Stage::Review | Stage::Result(_))
+    fn click_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A click never stops a running Apply or steps out of a confirm.
+        if matches!(self.stage, Stage::Review | Stage::Result(_)) {
+            self.cancel(&Cancel, window, cx);
+        }
     }
 }
 
@@ -1048,6 +1091,7 @@ impl Render for Preview {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::toggle_permanent))
+            .on_key_down(cx.listener(Self::scroll_list))
             .on_action(cx.listener(Self::open_trash))
             .on_action(cx.listener(Self::ask_empty_trash))
             .font_family(theme::SANS)

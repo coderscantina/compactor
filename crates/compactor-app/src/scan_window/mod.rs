@@ -366,6 +366,12 @@ impl ScanWindow {
         let moved = self.navigator.navigate_to(&self.scan.read(), id);
         if moved {
             self.after_move(cx);
+            // A jump opens columns the user didn't walk through; each shows its selected row.
+            for (column, (_, list)) in self.navigator.columns().iter().zip(&self.lists) {
+                if let Some(index) = column.selected_index() {
+                    list.scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+            }
         }
         moved
     }
