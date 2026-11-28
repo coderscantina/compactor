@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use compactor_scan::{EntryId, Sizes, Volume};
 
-use crate::root::Dialogs;
+use crate::root::{DIALOG_FRAME, Dialogs};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled,
@@ -130,6 +130,9 @@ struct Report {
     emptying: bool,
     /// The volume's free space before Apply and now.
     free: Option<(u64, u64)>,
+    /// Removed files share blocks with paths outside the basket, so less was freed than their
+    /// sizes add up to.
+    shared: bool,
 }
 
 impl Preview {
@@ -231,6 +234,21 @@ impl Preview {
         figures
     }
 
+    /// Closes the dialog, which gives the keyboard back to where the review started.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_dialog(cx);
+        self.panel
+            .update(cx, |panel, cx| panel.leave_if_empty(window, cx));
+    }
+
+    /// Whether the switch has nothing to change: it is off, yet nothing is left for the Trash.
+    /// It then reads on and neither a click nor P moves it.
+    fn settled(&self, figures: &Figures, cx: &App) -> bool {
+        figures.trash_count == 0
+            && figures.permanent_count > 0
+            && !self.panel.read(cx).basket().permanent()
+    }
+
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.stage {
             Stage::Review if self.figures(cx).permanent_count > 0 => self.stage = Stage::Confirm,
@@ -241,7 +259,7 @@ impl Preview {
                 confirm_empty: true,
                 ..
             }) => self.empty_trash(cx),
-            Stage::Result(_) => window.close_dialog(cx),
+            Stage::Result(_) => self.close(window, cx),
         }
         cx.notify();
     }
@@ -250,7 +268,7 @@ impl Preview {
         match &mut self.stage {
             Stage::Result(Report { emptying: true, .. }) => {}
             Stage::Result(report) if report.confirm_empty => report.confirm_empty = false,
-            Stage::Review | Stage::Result(_) => window.close_dialog(cx),
+            Stage::Review | Stage::Result(_) => self.close(window, cx),
             Stage::Confirm => self.stage = Stage::Review,
             Stage::Applying(applying) => applying.cancel.store(true, Ordering::Relaxed),
         }
@@ -258,7 +276,7 @@ impl Preview {
     }
 
     fn toggle_permanent(&mut self, _: &TogglePermanent, _: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.stage, Stage::Review) {
+        if matches!(self.stage, Stage::Review) && !self.settled(&self.figures(cx), cx) {
             self.panel.update(cx, |panel, cx| {
                 let permanent = !panel.basket().permanent();
                 panel.basket_mut().set_permanent(permanent);
@@ -432,6 +450,7 @@ impl Preview {
             });
         }
         let mut report = Report {
+            shared: self.shared > 0,
             free: *applying
                 .free
                 .lock()
@@ -583,6 +602,8 @@ impl Preview {
         // The list gives way to the figures and buttons in a short window.
         let room = (window.viewport_size().height - px(330.)).max(BASKET_ROW_HEIGHT * 2.);
         let height = (BASKET_ROW_HEIGHT * figures.count as f32).min(room);
+        // Blocks a path outside the basket keeps aren't freed, so the figures are upper bounds.
+        let at_most = if self.shared > 0 { ", at most" } else { "" };
         let mut stage = div()
             .flex()
             .flex_col()
@@ -613,13 +634,13 @@ impl Preview {
                     .flex_col()
                     .gap(px(6.))
                     .child(parts::figure_line(
-                        "Free right away",
+                        format!("Free right away{at_most}"),
                         format::size(figures.now),
                         palette,
                     ))
                     .when(figures.trash_count > 0, |lines| {
                         lines.child(parts::figure_line(
-                            "Free after emptying the Trash",
+                            format!("Free after emptying the Trash{at_most}"),
                             format::size(figures.after_trash),
                             palette,
                         ))
@@ -676,14 +697,32 @@ impl Preview {
         }
         if figures.lens_count > 0 {
             stage = stage.child(note(format!(
-                "{} from the reclaimable lens {} deleted for good either way. They can be rebuilt.",
+                "{} from the reclaimable lens {} deleted for good either way. {} can be rebuilt.",
                 format::items(figures.lens_count as u64),
                 if figures.lens_count == 1 { "is" } else { "are" },
+                if figures.lens_count == 1 {
+                    "It"
+                } else {
+                    "They"
+                },
             )));
         }
         // With nothing left for the Trash the switch has nothing to change, so it reads on.
-        let settled = figures.trash_count == 0 && figures.permanent_count > 0 && !permanent;
-        stage
+        let settled = self.settled(&figures, cx);
+        // The switch and the buttons stay in view; what is above them scrolls in a short window.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .max_h((window.viewport_size().height - DIALOG_FRAME).max(px(0.)))
+            .child(
+                div()
+                    .id("review-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(stage),
+            )
             .child(
                 div()
                     .id("permanent")
@@ -717,7 +756,8 @@ impl Preview {
     fn second_confirm(&self, cx: &mut Context<Self>, palette: &Palette) -> Div {
         let figures = self.figures(cx);
         let mut body = div().flex().flex_col().gap(px(6.)).text_color(palette.text).child(format!(
-            "This frees {} right away. Deleted items don't go to the Trash and can't be restored.",
+            "This frees {}{} right away. Deleted items don't go to the Trash and can't be restored.",
+            if self.shared > 0 { "at most " } else { "" },
             format::size(figures.now),
         ));
         if figures.trash_count > 0 {
@@ -803,6 +843,8 @@ impl Preview {
         let (trashed, deleted) = (report.trashed, report.deleted);
         let headline = if let Some(refused) = &report.refused {
             refused.clone()
+        } else if deleted.0 > 0 && report.shared {
+            format!("Deleted {}", format::items(deleted.0 as u64))
         } else if deleted.0 > 0 {
             format!("Freed {}", format::size(deleted.1))
         } else if trashed.0 > 0 {
@@ -860,6 +902,16 @@ impl Preview {
                     .child(headline),
             )
             .child(figures);
+        if report.shared && deleted.0 + trashed.0 > 0 {
+            stage = stage.child(
+                div()
+                    .text_size(TEXT_SM)
+                    .text_color(palette.muted)
+                    .child(
+                        "Some of it shares its blocks with files that stay, so less than its                          size was freed.",
+                    ),
+            );
+        }
         if !report.failed.is_empty() {
             stage = stage.child(problems(
                 format!(

@@ -164,10 +164,13 @@ pub fn bring_forward(handle: AnyWindowHandle, cx: &mut App) {
     let _ = handle.update(cx, |_, window, _| window.activate_window());
 }
 
-/// Tells the user that something they asked for didn't happen, as an alert on the front window.
-/// Without a window it goes to stderr.
+/// Tells the user that something they asked for didn't happen, as an alert on the front window,
+/// or on any window while another app is in front. Without a window it goes to stderr.
 pub fn tell(message: &str, detail: &str, cx: &mut App) {
-    let shown = cx.active_window().is_some_and(|handle| {
+    let window = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next());
+    let shown = window.is_some_and(|handle| {
         handle
             .update(cx, |_, window, cx| {
                 // One button, so the answer isn't needed.

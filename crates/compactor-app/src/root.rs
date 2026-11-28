@@ -18,6 +18,8 @@ const DIALOG_RADIUS: gpui::Pixels = px(8.);
 /// What a dialog keeps clear of the window's edges.
 const MARGIN: gpui::Pixels = px(16.);
 const PADDING: gpui::Pixels = px(16.);
+/// What a dialog's frame takes of the window's height: both margins, both paddings, the border.
+pub const DIALOG_FRAME: gpui::Pixels = px(2. * 16. + 2. * 16. + 2.);
 
 pub struct Root {
     view: AnyView,

@@ -28,15 +28,13 @@ pub fn expand(text: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// The path typed last: the field opens filled with the focused folder, and a `/` or `~` typed
-/// right after it starts over, as in a shell, so `~/Development//etc` reads `/etc`.
-pub fn typed(text: &str) -> &str {
-    let absolute = text.rfind("//").map(|at| at + 1);
-    let home = text
-        .rmatch_indices("/~")
-        .map(|(at, _)| at + 1)
-        .find(|at| matches!(text.as_bytes().get(at + 1), None | Some(b'/')));
-    &text[absolute.max(home).unwrap_or(0)..]
+/// What the field should read instead of `text`, when a path that starts with `/` or `~` was
+/// typed or pasted right after the untouched `prefill`: that path alone, so it starts over as
+/// in a shell.
+pub fn restart<'a>(prefill: &str, text: &'a str) -> Option<&'a str> {
+    let typed = text.strip_prefix(prefill)?;
+    let starts_over = typed.starts_with('/') || typed == "~" || typed.starts_with("~/");
+    (!prefill.is_empty() && starts_over).then_some(typed)
 }
 
 /// `path` with the home folder written as `~`.
@@ -227,15 +225,21 @@ const CANDIDATES: usize = 8;
 
 pub(super) struct GoTo {
     pub(super) input: Entity<TextField>,
+    /// What the field opened with, until the first edit.
+    pub(super) prefill: Option<String>,
     error: Option<String>,
     candidates: Vec<Candidate>,
     _field: Subscription,
 }
 
 impl GoTo {
-    pub(super) fn edited(&mut self) {
+    /// After an edit to `text`. Returns what the field should read instead, when the edit
+    /// starts a new path right after the prefill.
+    pub(super) fn edited(&mut self, text: &str) -> Option<String> {
         self.error = None;
         self.candidates.clear();
+        let prefill = self.prefill.take()?;
+        restart(&prefill, text).map(str::to_owned)
     }
 
     pub(super) fn describe(&self, cx: &App) -> String {
@@ -320,6 +324,7 @@ impl ScanWindow {
         let (input, field) = overlay::field("A path, such as ~/Library/Caches", &start, window, cx);
         let goto = GoTo {
             input,
+            prefill: Some(start),
             error: None,
             candidates: Vec::new(),
             _field: field,
@@ -333,7 +338,7 @@ impl ScanWindow {
         };
         let input = goto.input.clone();
         let text = overlay::text(&input, cx);
-        let completion = complete(&self.scan.read(), typed(&text), &home());
+        let completion = complete(&self.scan.read(), &text, &home());
         let Some(goto) = self.goto_mut() else {
             return;
         };
@@ -363,7 +368,7 @@ impl ScanWindow {
         let home = home();
         let found = {
             let tree = self.scan.read();
-            resolve(&tree, &expand(typed(text.trim()), &home)).map_err(|miss| match miss {
+            resolve(&tree, &expand(text.trim(), &home)).map_err(|miss| match miss {
                 Miss::Outside => format!(
                     "Outside this scan of {}",
                     tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
@@ -415,12 +420,19 @@ mod tests {
     }
 
     #[test]
-    fn a_path_typed_after_the_prefill_starts_over() {
-        assert_eq!(typed("~/Development//etc/hosts"), "/etc/hosts");
-        assert_eq!(typed("~/Development/~/Library"), "~/Library");
-        assert_eq!(typed("~/Development/~"), "~");
-        assert_eq!(typed("~/Development/~tmp/x"), "~/Development/~tmp/x");
-        assert_eq!(typed("/a//b/~/c"), "~/c");
+    fn a_path_typed_right_after_the_prefill_starts_over() {
+        assert_eq!(restart("~/Development/", "~/Development//"), Some("/"));
+        assert_eq!(restart("~/Development/", "~/Development/~"), Some("~"));
+        assert_eq!(
+            restart("~/Development/", "~/Development//etc/hosts"),
+            Some("/etc/hosts")
+        );
+        assert_eq!(restart("~/Development/", "~/Development/~/x"), Some("~/x"));
+        assert_eq!(restart("~/Development/", "~/Development/~tmp"), None);
+        assert_eq!(restart("~/Development/", "~/Development/a"), None);
+        // Later in the path both are ordinary characters, so a folder named `~` resolves.
+        assert_eq!(restart("~/Development/", "~/Development/a/~"), None);
+        assert_eq!(restart("", "/"), None);
     }
 
     #[test]

@@ -134,12 +134,19 @@ impl ScanWindow {
                 if now == overlay.text {
                     return;
                 }
-                overlay.text = now;
                 match &mut overlay.kind {
                     Kind::Palette(palette) => palette.query_changed(cx),
                     Kind::Find(find) => find.query_changed(cx),
-                    Kind::GoTo(goto) => goto.edited(),
+                    Kind::GoTo(goto) => {
+                        if let Some(restarted) = goto.edited(&now) {
+                            overlay.text = restarted.clone();
+                            input.update(cx, |input, cx| input.set_value(&restarted, window, cx));
+                            cx.notify();
+                            return;
+                        }
+                    }
                 }
+                overlay.text = now;
             }
             TextFieldEvent::Submit => match &overlay.kind {
                 Kind::Palette(_) => self.run_palette_selection(window, cx),

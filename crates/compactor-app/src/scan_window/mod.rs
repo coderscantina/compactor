@@ -300,6 +300,32 @@ impl ScanWindow {
             .sum()
     }
 
+    /// Whether a running rescan has `id` or a folder above it as its target.
+    fn rescan_covers(&self, tree: &Tree, id: EntryId) -> bool {
+        let mut at = Some(id);
+        while let Some(here) = at {
+            if self.is_busy(here) {
+                return true;
+            }
+            at = tree.entry(here).and_then(|entry| entry.parent());
+        }
+        false
+    }
+
+    /// The folders above the targets of the running subtree rescans. Their columns keep their
+    /// order, as their rows keep their figures, so a rescanned row doesn't sink and come back.
+    fn held_dirs(&self, tree: &Tree) -> Vec<EntryId> {
+        self.held
+            .keys()
+            .filter_map(|job| self.jobs.get(job))
+            .flat_map(|target| {
+                std::iter::successors(tree.entry(*target).and_then(|entry| entry.parent()), |id| {
+                    tree.entry(*id).and_then(|entry| entry.parent())
+                })
+            })
+            .collect()
+    }
+
     /// Whether a subtree rescan runs, so figures that count it are behind.
     pub fn holds_sizes(&self) -> bool {
         !self.held.is_empty()
@@ -360,6 +386,10 @@ impl ScanWindow {
             let Some(entry) = tree.entry(id) else {
                 return;
             };
+            // A rescan that already covers this entry answers the request.
+            if self.rescan_covers(&tree, id) {
+                return;
+            }
             let before = entry.sizes();
             self.navigator.hold_place(&tree);
             (tree.root(), before)
@@ -454,6 +484,7 @@ impl ScanWindow {
         let resort = self.resort_due || self.last_sort.elapsed() >= RESORT_INTERVAL;
         let shifts = {
             let tree = self.scan.read();
+            self.navigator.keep_order(self.held_dirs(&tree));
             let shifts = self.navigator.refresh(&tree, resort);
             if self.jobs.is_empty() {
                 self.navigator.release_place(&tree);

@@ -459,7 +459,7 @@ fn row_data(
                 name: entry.name().to_string_lossy().into_owned().into(),
                 size,
                 share: share(size),
-                pending: this.is_pending(tree, entry),
+                pending: size == 0 && this.is_pending(tree, entry),
                 state: entry.state(),
                 opens: navigation::opens(tree, id),
                 busy: this.is_busy(id),
