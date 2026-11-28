@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::root::Root;
-use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions};
+use gpui::{AnyWindowHandle, App, Entity, Menu, MenuItem, PathPromptOptions, PromptLevel};
 
 use actions::{
     AboutCompactor, ChooseFolder, CloseWindow, OpenSettings, Quit, RescanAll, ShowDeletionLog,
@@ -67,7 +67,7 @@ pub fn run(folders: Vec<PathBuf>) {
             cx.on_action(|_: &ShowPicker, cx| picker::show(cx));
             cx.on_action(|_: &OpenSettings, cx| settings::show(cx));
             cx.on_action(|_: &AboutCompactor, cx| about::show(cx));
-            cx.on_action(|_: &ShowDeletionLog, _| deletion_log::reveal());
+            cx.on_action(|_: &ShowDeletionLog, cx| deletion_log::reveal(cx));
             cx.set_menus(menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -164,6 +164,22 @@ pub fn bring_forward(handle: AnyWindowHandle, cx: &mut App) {
     let _ = handle.update(cx, |_, window, _| window.activate_window());
 }
 
+/// Tells the user that something they asked for didn't happen, as an alert on the front window.
+/// Without a window it goes to stderr.
+pub fn tell(message: &str, detail: &str, cx: &mut App) {
+    let shown = cx.active_window().is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, cx| {
+                // One button, so the answer isn't needed.
+                drop(window.prompt(PromptLevel::Warning, message, Some(detail), &["OK"], cx));
+            })
+            .is_ok()
+    });
+    if !shown {
+        eprintln!("compactor: {message}: {detail}");
+    }
+}
+
 /// Asks for a folder with the system chooser and scans it.
 fn choose_folder(cx: &mut App) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
@@ -183,7 +199,11 @@ fn choose_folder(cx: &mut App) {
             if let Some(folder) = folder
                 && let Err(error) = scan(&folder, cx)
             {
-                eprintln!("compactor: {}: {error}", folder.display());
+                tell(
+                    &format!("{} can't be scanned", folder.display()),
+                    &error.to_string(),
+                    cx,
+                );
             }
         });
     })

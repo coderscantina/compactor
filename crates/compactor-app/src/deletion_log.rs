@@ -80,23 +80,24 @@ pub fn append(dir: &Path, lines: &[Line<'_>], now: SystemTime) -> io::Result<()>
         .write_all(text.as_bytes())
 }
 
-/// Shows the log in Finder, or the preferences folder while there is no log yet. A failure goes
-/// to stderr.
-pub fn reveal() {
+/// Shows the log in Finder. While there is no log yet it says so, and how to get one.
+pub fn reveal(cx: &mut gpui::App) {
     let file = path();
-    let mut open = std::process::Command::new("/usr/bin/open");
-    if file.exists() {
-        open.arg("-R").arg(&file);
-    } else {
-        let dir = crate::prefs::dir();
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            eprintln!("compactor: show the deletion log: {error}");
-            return;
-        }
-        open.arg(dir);
+    if !file.exists() {
+        let detail = if crate::prefs::get(cx).deletion_log {
+            "It is written with the next Apply."
+        } else {
+            "Switch the deletion log on in the settings. It is written with the next Apply."
+        };
+        crate::tell("There is no deletion log yet", detail, cx);
+        return;
     }
-    if let Err(error) = open.status() {
-        eprintln!("compactor: show the deletion log: {error}");
+    let opened = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&file)
+        .status();
+    if let Err(error) = opened {
+        crate::tell("The deletion log didn't open", &error.to_string(), cx);
     }
 }
 

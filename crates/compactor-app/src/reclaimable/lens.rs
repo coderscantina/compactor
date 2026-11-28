@@ -28,6 +28,9 @@ use crate::ui;
 const RESORT_INTERVAL: Duration = Duration::from_millis(500);
 /// The width of the label at the start of a row.
 const LABEL_WIDTH: gpui::Pixels = px(148.);
+/// A lens narrower than this leaves the label column out, so the name and the parent path, which
+/// tell two `node_modules` apart, keep their room.
+const LABEL_FROM: gpui::Pixels = px(640.);
 /// The width of the age before the size.
 const AGE_WIDTH: gpui::Pixels = px(92.);
 /// How many files the files lens keeps: the list the scan keeps while entries arrive.
@@ -446,6 +449,7 @@ pub(super) fn render(
                 .on_action(cx.listener(ScanWindow::lens_mark))
                 .on_action(cx.listener(ScanWindow::lens_mark_all))
                 .on_action(cx.listener(ScanWindow::lens_cycle_age))
+                .on_action(cx.listener(ScanWindow::focus_basket))
                 .child(header)
                 .child(body),
         )
@@ -469,6 +473,9 @@ fn rows(
     let marker = this.reclaimable.marker.as_deref();
     let tree = this.scan().read();
     let now = SystemTime::now();
+    let root = tree.path(tree.root()).unwrap_or_default();
+    let labelled = lens.kind == LensKind::Reclaimable
+        && window.viewport_size().width - theme::BASKET_WIDTH >= LABEL_FROM;
     range
         .map(|index| {
             let id = lens.rows[index];
@@ -476,11 +483,15 @@ fn rows(
                 // Removed since the last sort; gone next frame.
                 return div().h(ROW_HEIGHT).into_any_element();
             };
-            let parent = path.parent().map_or_else(String::new, tilde);
+            // From the scan root, which every row shares and the title bar names.
+            let parent = path.parent().map_or_else(String::new, |parent| {
+                parent
+                    .strip_prefix(&root)
+                    .map_or_else(|_| tilde(parent), |rest| rest.display().to_string())
+            });
             let size = entry.size(mode);
             let row = Row {
-                label: (lens.kind == LensKind::Reclaimable)
-                    .then(|| entry.rule_label().unwrap_or_default().to_owned()),
+                label: labelled.then(|| entry.rule_label().unwrap_or_default().to_owned()),
                 age: entry
                     .modified()
                     .map_or_else(String::new, |modified| format::age(modified, now)),

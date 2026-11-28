@@ -40,7 +40,14 @@ use preview::Preview;
 
 actions!(
     basket,
-    [Confirm, Cancel, TogglePermanent, OpenTrash, EmptyTrash]
+    [
+        Confirm,
+        Cancel,
+        TogglePermanent,
+        OpenTrash,
+        EmptyTrash,
+        ClearBasket
+    ]
 );
 
 /// The key context of the basket's dialogs.
@@ -156,10 +163,10 @@ fn open<V: Dialogue>(view: Entity<V>, window: &mut Window, cx: &mut App) {
     window.open_dialog(view.into(), px(480.), closable, &focus, cx);
 }
 
-/// Opens the Trash in Finder. A failure goes to stderr.
-pub fn open_trash() {
+/// Opens the Trash in Finder, or says why not.
+pub fn open_trash(cx: &mut App) {
     if let Err(error) = crate::fs_ops::open_trash() {
-        eprintln!("compactor: open the Trash: {error}");
+        crate::tell("The Trash didn't open", &error.to_string(), cx);
     }
 }
 

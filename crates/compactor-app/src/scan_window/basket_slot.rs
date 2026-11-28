@@ -5,7 +5,7 @@ use gpui::{Context, Div, Entity, ParentElement, Styled, Window, div};
 
 use super::ScanWindow;
 use crate::actions::{ApplyBasket, CloseWindow, FocusBasket, ToggleMark};
-use crate::basket::{self, BasketPanel, TogglePermanent};
+use crate::basket::{self, BasketPanel, ClearBasket, TogglePermanent};
 use crate::theme::{BASKET_WIDTH, Palette};
 
 #[derive(Default)]
@@ -45,7 +45,7 @@ impl ScanWindow {
     }
 
     /// B moves focus into the basket when it holds items.
-    pub(super) fn focus_basket(
+    pub(crate) fn focus_basket(
         &mut self,
         _: &FocusBasket,
         window: &mut Window,
@@ -78,6 +78,22 @@ impl ScanWindow {
     ) {
         if let Some(panel) = &self.basket.panel {
             panel.update(cx, |panel, cx| panel.toggle_permanent(cx));
+        }
+    }
+
+    /// From the palette: unmarks everything.
+    pub(super) fn clear_basket(
+        &mut self,
+        _: &ClearBasket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = &self.basket.panel {
+            // An empty panel has nothing to hold the keyboard for.
+            if panel.read(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+            panel.update(cx, |panel, cx| panel.clear(cx));
         }
     }
 

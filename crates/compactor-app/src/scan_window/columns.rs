@@ -75,8 +75,10 @@ pub(super) fn render(
                         .h_full()
                         .border_r_1()
                         .border_color(palette.hairline)
+                        .relative()
                         // Room for the filter bar over the column's bottom.
                         .when(column.filter().is_some(), |column| column.pb(BAR_HEIGHT))
+                        .children(empty_note(this, column, palette))
                         .child(
                             axis_locked(
                                 uniform_list(
@@ -93,6 +95,39 @@ pub(super) fn render(
                         )
                 }),
         )
+}
+
+/// What a column without rows says: a filter that matches nothing and how to drop it, or that
+/// the folder is empty. Nothing while the first scan may still fill it.
+fn empty_note(this: &ScanWindow, column: &Column, palette: &Palette) -> Option<gpui::Div> {
+    if !column.is_empty() {
+        return None;
+    }
+    let lines: &[&str] = if column.filter().is_some() {
+        &["No names match", "Esc clears the filter"]
+    } else if this.full_scan.is_none() {
+        &["Empty folder"]
+    } else {
+        return None;
+    };
+    Some(
+        div()
+            .absolute()
+            .top(px(4.))
+            .left_0()
+            .right_0()
+            .px(px(16.))
+            .text_size(theme::TEXT_SM)
+            .text_color(palette.muted)
+            .children(lines.iter().map(|line| {
+                div()
+                    .h(ROW_HEIGHT)
+                    .flex()
+                    .items_center()
+                    .truncate()
+                    .child(*line)
+            })),
+    )
 }
 
 /// The list scrolls only along its own axis, so a sideways swipe doesn't move it up or down.
@@ -292,21 +327,9 @@ impl ScanWindow {
         };
         names.sort_unstable_by_key(|name| std::cmp::Reverse(name.chars().count()));
         names.truncate(FIT_CANDIDATES);
-        let text = window.text_system();
         let longest = names
             .into_iter()
-            .map(|name| {
-                let run = TextRun {
-                    len: name.len(),
-                    font: font(theme::SANS),
-                    color: gpui::black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                text.shape_line(SharedString::from(name), TEXT_BASE, &[run], None)
-                    .width
-            })
+            .map(|name| name_width(name.into(), window))
             .fold(px(0.), Pixels::max);
         self.widths.set(position, widths::fit(longest, row::CHROME));
         self.width_set(position, cx);
@@ -346,6 +369,22 @@ impl ScanWindow {
     }
 }
 
+/// The width of a row's name as it is drawn.
+fn name_width(name: SharedString, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: name.len(),
+        font: font(theme::SANS),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(name, TEXT_BASE, &[run], None)
+        .width
+}
+
 /// The visible rows of one column, read from the tree for this frame.
 fn rows(
     entity: &Entity<ScanWindow>,
@@ -363,10 +402,19 @@ fn rows(
     let tree = this.scan.read();
     range
         .map(|index| {
-            let Some(data) = row_data(this, &tree, column, index, focused, cx) else {
+            let Some(mut data) = row_data(this, &tree, column, index, focused, cx) else {
                 // The scanner replaced the entry since this frame started; it is gone next frame.
                 return div().h(ROW_HEIGHT).into_any_element();
             };
+            // A badge with no room for a few letters would leave only a sliver of its box.
+            if !data.decoration.tags.is_empty() {
+                let room = this.widths.get(column_index)
+                    - row::CHROME
+                    - name_width(data.name.clone(), window);
+                if room < row::BADGE_ROOM {
+                    data.decoration.tags.clear();
+                }
+            }
             let weak = entity.downgrade();
             row::render(("row", index), data, &palette)
                 .on_click(move |_, window, cx| {
@@ -387,7 +435,9 @@ fn row_data(
 ) -> Option<RowData> {
     let mode = this.navigator.mode();
     // On a volume root the rows are shares of the used space, the row not accounted for included.
-    let parent = tree.entry(column.dir())?.size(mode) + column.not_accounted_for().unwrap_or(0);
+    let parent = tree.entry(column.dir())?.size(mode)
+        + this.held_size(tree, column.dir(), mode)
+        + column.not_accounted_for().unwrap_or(0);
     let share = |size: u64| {
         if parent == 0 {
             0.0
@@ -404,11 +454,12 @@ fn row_data(
             for decorator in &this.decorators {
                 decorator(entry, &mut decoration, cx);
             }
-            let size = entry.size(mode);
+            let size = entry.size(mode) + this.held_size(tree, id, mode);
             RowData {
                 name: entry.name().to_string_lossy().into_owned().into(),
                 size,
                 share: share(size),
+                pending: this.is_pending(tree, entry),
                 state: entry.state(),
                 opens: navigation::opens(tree, id),
                 busy: this.is_busy(id),
@@ -424,6 +475,7 @@ fn row_data(
                 name: "Not accounted for".into(),
                 size,
                 share: share(size),
+                pending: false,
                 state: compactor_scan::State::Ok,
                 opens: false,
                 busy: false,

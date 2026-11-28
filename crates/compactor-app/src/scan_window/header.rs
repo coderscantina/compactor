@@ -228,7 +228,8 @@ fn status(this: &ScanWindow, tree: &Tree, palette: &Palette, window: &mut Window
         SizeMode::Disk => "",
         SizeMode::Logical => "logical",
     };
-    let total = tree.totals().get(this.size_mode());
+    let total =
+        tree.totals().get(this.size_mode()) + this.held_size(tree, tree.root(), this.size_mode());
     let figures: Vec<(String, &str)> = match tree.volume() {
         Some(volume)
             if tree

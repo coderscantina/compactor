@@ -71,6 +71,7 @@ impl ScanWindow {
     /// Opens an overlay and focuses its field. Replacing an open one keeps where the keyboard
     /// returns to.
     pub(super) fn open_overlay(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_keys(window, cx);
         let back = match self.overlay.take() {
             Some(open) => open.back,
             None => window.focused(cx).unwrap_or_else(|| self.focus.clone()),
@@ -94,6 +95,14 @@ impl ScanWindow {
         window.focus(&overlay.back, cx);
         cx.notify();
         true
+    }
+
+    /// Drops the overlay without moving the keyboard, for what opens over it and takes the
+    /// keyboard itself, such as a lens. Its field would otherwise get the keyboard back later,
+    /// hidden under the lens.
+    pub(crate) fn drop_overlay(&mut self, cx: &mut Context<Self>) {
+        self.overlay = None;
+        cx.notify();
     }
 
     /// Closes the overlay after it moved the selection, with the keyboard on the columns, and the

@@ -183,7 +183,12 @@ impl BasketPanel {
             self.covered_dirs = covered;
             changed = true;
         }
-        let reclaimable = tree.reclaimable_total();
+        // A subtree rescan counts its reclaimable folders again; the figure waits for it.
+        let reclaimable = if window.holds_sizes() {
+            self.reclaimable
+        } else {
+            tree.reclaimable_total()
+        };
         if reclaimable != self.reclaimable {
             self.reclaimable = reclaimable;
             changed = true;

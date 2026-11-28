@@ -28,6 +28,17 @@ pub fn expand(text: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// The path typed last: the field opens filled with the focused folder, and a `/` or `~` typed
+/// right after it starts over, as in a shell, so `~/Development//etc` reads `/etc`.
+pub fn typed(text: &str) -> &str {
+    let absolute = text.rfind("//").map(|at| at + 1);
+    let home = text
+        .rmatch_indices("/~")
+        .map(|(at, _)| at + 1)
+        .find(|at| matches!(text.as_bytes().get(at + 1), None | Some(b'/')));
+    &text[absolute.max(home).unwrap_or(0)..]
+}
+
 /// `path` with the home folder written as `~`.
 pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
@@ -322,7 +333,7 @@ impl ScanWindow {
         };
         let input = goto.input.clone();
         let text = overlay::text(&input, cx);
-        let completion = complete(&self.scan.read(), &text, &home());
+        let completion = complete(&self.scan.read(), typed(&text), &home());
         let Some(goto) = self.goto_mut() else {
             return;
         };
@@ -352,7 +363,7 @@ impl ScanWindow {
         let home = home();
         let found = {
             let tree = self.scan.read();
-            resolve(&tree, &expand(text.trim(), &home)).map_err(|miss| match miss {
+            resolve(&tree, &expand(typed(text.trim()), &home)).map_err(|miss| match miss {
                 Miss::Outside => format!(
                     "Outside this scan of {}",
                     tilde(&tree.path(tree.root()).unwrap_or_default(), &home)
@@ -401,6 +412,15 @@ mod tests {
 
     fn path_of(tree: &Tree, id: EntryId) -> String {
         tree.path(id).unwrap().display().to_string()
+    }
+
+    #[test]
+    fn a_path_typed_after_the_prefill_starts_over() {
+        assert_eq!(typed("~/Development//etc/hosts"), "/etc/hosts");
+        assert_eq!(typed("~/Development/~/Library"), "~/Library");
+        assert_eq!(typed("~/Development/~"), "~");
+        assert_eq!(typed("~/Development/~tmp/x"), "~/Development/~tmp/x");
+        assert_eq!(typed("/a//b/~/c"), "~/c");
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! The keys card (`?`): every key of the key map in two columns, read from [`KEY_MAP`], floating
-//! over the window. `?`, Esc or a click anywhere closes it.
+//! over the window. It takes the keyboard while it is open: Up, Down, j and k scroll it, `?`, Esc
+//! or a click anywhere closes it and gives the keyboard back.
 
 use std::sync::LazyLock;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 use super::ScanWindow;
@@ -39,18 +40,49 @@ static LINES: LazyLock<Vec<(String, &'static str)>> = LazyLock::new(|| {
 });
 
 impl ScanWindow {
-    pub(super) fn show_keys(&mut self, _: &ShowKeys, _: &mut Window, cx: &mut Context<Self>) {
-        self.keys_open = !self.keys_open;
+    pub(super) fn show_keys(&mut self, _: &ShowKeys, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_keys(window, cx) {
+            return;
+        }
+        // Over a palette, find or go to path the card would take the field's keys.
+        self.close_overlay(window, cx);
+        self.keys_back = window.focused(cx);
+        self.keys_open = true;
+        self.keys_scroll.set_offset(point(px(0.), px(0.)));
+        window.focus(&self.keys_focus, cx);
         cx.notify();
     }
 
-    /// Closes the card. `false` when it wasn't open.
-    pub(super) fn close_keys(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Closes the card and gives the keyboard back. `false` when it wasn't open.
+    pub(super) fn close_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open = std::mem::take(&mut self.keys_open);
         if open {
+            let back = self.keys_back.take().unwrap_or_else(|| self.focus.clone());
+            // Something opened over the card may hold the keyboard by now.
+            if self.keys_focus.is_focused(window) {
+                window.focus(&back, cx);
+            }
             cx.notify();
         }
         open
+    }
+
+    /// The card's keys: it scrolls and closes, and every other key ends here.
+    fn keys_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let step = match event.keystroke.key.as_str() {
+            "?" => {
+                self.close_keys(window, cx);
+                return;
+            }
+            "up" | "k" => ROW_HEIGHT,
+            "down" | "j" => -ROW_HEIGHT,
+            _ => return,
+        };
+        let top = self.keys_scroll.offset().y + step;
+        let lowest = -self.keys_scroll.max_offset().y;
+        self.keys_scroll
+            .set_offset(point(px(0.), top.clamp(lowest, px(0.))));
+        cx.notify();
     }
 }
 
@@ -77,6 +109,7 @@ pub(super) fn render(
         .w(WIDTH.min(viewport.width - px(32.)))
         .max_h(viewport.height - TITLE_BAR_HEIGHT - px(16.))
         .overflow_y_scroll()
+        .track_scroll(&this.keys_scroll)
         .flex()
         .flex_col()
         .bg(palette.float)
@@ -128,10 +161,12 @@ pub(super) fn render(
             .items_start()
             .pt(TITLE_BAR_HEIGHT + px(8.))
             .px(px(16.))
+            .track_focus(&this.keys_focus)
+            .on_key_down(cx.listener(ScanWindow::keys_key))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close_keys(cx);
+                cx.listener(|this, _, window, cx| {
+                    this.close_keys(window, cx);
                 }),
             )
             .child(card)

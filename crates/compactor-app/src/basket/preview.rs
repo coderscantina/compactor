@@ -91,7 +91,8 @@ struct Applying {
     free: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
-/// What the preview shows before Apply, in the window's size mode.
+/// What the preview shows before Apply. The count and total follow the window's size mode;
+/// what Apply frees is always space on disk, so a sparse file never promises its logical size.
 struct Figures {
     count: usize,
     total: u64,
@@ -102,6 +103,8 @@ struct Figures {
     permanent_count: usize,
     trash_count: usize,
     trash: u64,
+    /// Items the lens marked, which are deleted for good whatever the switch says.
+    lens_count: usize,
     /// Items that need the helper and will be skipped without it.
     helper_count: usize,
     /// Items the helper will remove, after the password prompt.
@@ -200,11 +203,12 @@ impl Preview {
             permanent_count: 0,
             trash_count: 0,
             trash: 0,
+            lens_count: 0,
             helper_count: 0,
             password_count: 0,
         };
         for item in basket.items() {
-            let size = item.sizes.get(mode);
+            let size = item.sizes.disk;
             let access = self.access(&item.path);
             if !self.removable(access) {
                 figures.helper_count += usize::from(matches!(access, Access::NeedsHelper(_)));
@@ -212,6 +216,7 @@ impl Preview {
             }
             figures.password_count += usize::from(matches!(access, Access::NeedsHelper(_)));
             figures.after_trash += size;
+            figures.lens_count += usize::from(item.default_permanent);
             match destination(basket.destination(item), access) {
                 Destination::Permanent => {
                     figures.now += size;
@@ -262,12 +267,11 @@ impl Preview {
         }
     }
 
-    fn open_trash(&mut self, _: &OpenTrash, _: &mut Window, _: &mut Context<Self>) {
+    fn open_trash(&mut self, _: &OpenTrash, _: &mut Window, cx: &mut Context<Self>) {
         if let Stage::Result(report) = &self.stage
             && !report.in_trash.is_empty()
-            && let Err(error) = fs_ops::open_trash()
         {
-            eprintln!("compactor: open the Trash: {error}");
+            super::open_trash(cx);
         }
     }
 
@@ -314,14 +318,13 @@ impl Preview {
                     })
                     .collect();
                 deletion_log::record(&logged, cx);
-                let mode = this.panel.read(cx).size_mode();
                 if let Stage::Result(report) = &mut this.stage {
                     report.emptying = false;
                     if let (Some((before, _)), Some(now)) = (report.free, free) {
                         report.free = Some((before, now));
                     }
                     for (location, sizes, result) in results {
-                        let size = sizes.get(mode);
+                        let size = sizes.disk;
                         match result {
                             Ok(()) => {
                                 report.in_trash.retain(|(path, _)| *path != location);
@@ -428,7 +431,6 @@ impl Preview {
                 scan_window.entries_removed(cx);
             });
         }
-        let mode = self.panel.read(cx).size_mode();
         let mut report = Report {
             free: *applying
                 .free
@@ -457,7 +459,7 @@ impl Preview {
         deletion_log::record(&logged, cx);
         self.panel.update(cx, |panel, cx| {
             for (job, outcome) in applying.jobs.iter().zip(&applying.outcomes) {
-                let size = job.sizes.get(mode);
+                let size = job.sizes.disk;
                 let name = name(&job.path);
                 match outcome {
                     Some(Outcome::Trashed(location)) => {
@@ -615,11 +617,13 @@ impl Preview {
                         format::size(figures.now),
                         palette,
                     ))
-                    .child(parts::figure_line(
-                        "Free after emptying the Trash",
-                        format::size(figures.after_trash),
-                        palette,
-                    )),
+                    .when(figures.trash_count > 0, |lines| {
+                        lines.child(parts::figure_line(
+                            "Free after emptying the Trash",
+                            format::size(figures.after_trash),
+                            palette,
+                        ))
+                    }),
             );
         let note = |text: String| {
             div()
@@ -670,6 +674,15 @@ impl Preview {
                     )),
             );
         }
+        if figures.lens_count > 0 {
+            stage = stage.child(note(format!(
+                "{} from the reclaimable lens {} deleted for good either way. They can be rebuilt.",
+                format::items(figures.lens_count as u64),
+                if figures.lens_count == 1 { "is" } else { "are" },
+            )));
+        }
+        // With nothing left for the Trash the switch has nothing to change, so it reads on.
+        let settled = figures.trash_count == 0 && figures.permanent_count > 0 && !permanent;
         stage
             .child(
                 div()
@@ -677,18 +690,20 @@ impl Preview {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .cursor_pointer()
-                    .child(switch(permanent, palette))
+                    .child(switch(permanent || settled, palette))
                     .child(
                         div()
                             .flex_1()
-                            .text_color(palette.text)
+                            .text_color(if settled { palette.muted } else { palette.text })
                             .child("Delete everything for good, skip the Trash"),
                     )
-                    .child(ui::kbd("P", palette))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_permanent(&TogglePermanent, window, cx)
-                    })),
+                    .when(!settled, |row| {
+                        row.cursor_pointer()
+                            .child(ui::kbd("P", palette))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_permanent(&TogglePermanent, window, cx)
+                            }))
+                    }),
             )
             .child(buttons(
                 parts::button("cancel", "Cancel", "esc", Tone::Quiet, palette)
@@ -921,12 +936,7 @@ impl Preview {
 
     /// Asks before deleting from the Trash what this apply moved there.
     fn confirm_empty(&self, report: &Report, cx: &mut Context<Self>, palette: &Palette) -> Div {
-        let mode = self.panel.read(cx).size_mode();
-        let size: u64 = report
-            .in_trash
-            .iter()
-            .map(|(_, sizes)| sizes.get(mode))
-            .sum();
+        let size: u64 = report.in_trash.iter().map(|(_, sizes)| sizes.disk).sum();
         div()
             .flex()
             .flex_col()
