@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-11-29. Compactor 26.11.29 is released: `main` and the tag `v26.11.29` are pushed and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.29). It holds the UX council fixes on top of 26.11.27. The cask in `coderscantina/homebrew-tap` still points at 26.11.27. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-11-29. Compactor 26.11.29 is released: `main` and the tag `v26.11.29` are pushed and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.29). It holds the UX council fixes on top of 26.11.27. The cask in `coderscantina/homebrew-tap` points at it. Read by agents at the start of a thread; rewrite it before handing back.
 
 ## Branches
 
@@ -10,7 +10,7 @@ Updated 2026-11-29. Compactor 26.11.29 is released: `main` and the tag `v26.11.2
 
 ## Outside this repo
 
-- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.27, one release behind: 26.11.29 has sha256 `5aee4182852bbfdb774b37d5c3cef70846b3c74d633b8e6ac9b2a82011f28bff`), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
+- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.29), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
 - Mike's Trash holds `old-video.mov`, 80 MB of random bytes from the milestone 10 demo. Safe to empty. The shell has no Full Disk Access, so it couldn't remove it.
 
 ## Uncommitted work
