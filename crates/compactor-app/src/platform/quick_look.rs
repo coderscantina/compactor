@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -60,8 +61,20 @@ fn is_visible(panel: &AnyObject) -> bool {
     unsafe { msg_send![panel, isVisible] }
 }
 
+/// Runs `work` on the main queue once the current gpui event is handled. The panel loads its
+/// preview in a nested event loop, and the gpui tasks that run in it abort when they find the
+/// app still borrowed by the event that opened the panel.
+fn later(work: impl FnOnce() + Send + 'static) {
+    DispatchQueue::main().exec_async(work);
+}
+
 /// Shows `path` in the panel, or closes the panel when it already shows it.
 pub fn toggle(path: &Path) {
+    let path = path.to_owned();
+    later(move || toggle_now(&path));
+}
+
+fn toggle_now(path: &Path) {
     let Some(panel) = panel() else {
         return;
     };
@@ -87,6 +100,11 @@ pub fn follow(path: Option<&Path>) {
     let Some(path) = path else {
         return;
     };
+    let path = path.to_owned();
+    later(move || follow_now(&path));
+}
+
+fn follow_now(path: &Path) {
     let shown = SHOWN.with_borrow(|shown| shown.as_ref().map(|(shown, _)| shown == path));
     if shown != Some(false) {
         return;
