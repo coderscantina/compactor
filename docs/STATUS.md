@@ -5,7 +5,7 @@ Updated 2026-12-09. Read by agents at the start of a thread; rewrite it before h
 ## Branches
 
 - `main`: two commits ahead of `origin/main`, not pushed. `db8c863` stops scans from downloading cloud-only (dataless) folders and makes `Scan::drop` detach instead of joining, which caused the UI hangs in the 26.11.29 reports. `6078b0b` runs Quick Look's panel calls on the main queue, which caused the Dec 1 abort. Checks pass; Quick Look was not tried on screen. Next: a patch release once Mike agrees.
-- `t3/scan-performance-memory` in the worktree `~/.t3/worktrees/compactor/t3-2d7dd65a-85414164cb664951`: a Gemini 4 Neon agent is working on scan speed and memory footprint (it may commit to `perf/scan-and-memory`), with its own target dir `~/.cache/compactor-target-perf`. Review it, then ask Mike before merging; remove the worktree and target dir afterwards.
+- `perf/scan-and-memory` in the worktree `~/.t3/worktrees/compactor/t3-2d7dd65a-85414164cb664951` (the worktree's original branch `t3/scan-performance-memory` sits at `6078b0b` and can go): 5 perf commits by Gemini 4 Neon plus 2 fixes from an Opus review (descriptor limit, lens refresh). Tree nodes 40 to 17 bytes, scanner peak footprint about half on the capacity fixture, app footprint with a capacity scan 98 to 74 MB, real folders 15 to 40% faster with identical totals. All checks and fixture tests pass. Waiting on Mike's go to merge into `main`, then remove the worktree. Review follow-ups: `extra_sizes` only grows until a root rescan, `find.rs` hand-rolls a second chunked vector, `job_waiting` buys little.
 
 ## Outside this repo
 
