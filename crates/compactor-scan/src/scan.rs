@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::attr;
 use crate::rules::RuleSet;
 use crate::source::DirSource;
 use crate::tree::{EntryId, Tree};
@@ -59,13 +59,13 @@ struct Job {
 /// Removing entries after a delete may happen while a job runs. Entries the job would have
 /// added below a removed directory are dropped.
 ///
-/// Dropping the scan cancels its jobs and joins its threads.
+/// Dropping the scan cancels its jobs and detaches its threads so the caller is never blocked on
+/// stuck I/O.
 pub struct Scan {
     tree: Arc<RwLock<Tree>>,
     jobs: Option<mpsc::Sender<Job>>,
     epoch: Arc<AtomicU64>,
     next_job: u64,
-    worker: Option<JoinHandle<()>>,
     rules: Option<Arc<RuleSet>>,
 }
 
@@ -88,12 +88,13 @@ impl Scan {
         let tree = Arc::new(RwLock::new(Tree::new(root.as_os_str(), dev, None)));
         let epoch = Arc::new(AtomicU64::new(0));
         let (jobs, queue) = mpsc::channel::<Job>();
-        let worker = {
+        {
             let tree = Arc::clone(&tree);
             let epoch = Arc::clone(&epoch);
             std::thread::Builder::new()
                 .name("compactor-scan".into())
                 .spawn(move || {
+                    attr::disable_dataless_materialization();
                     for job in queue {
                         let cancelled = || epoch.load(Ordering::Relaxed) != job.epoch;
                         let outcome = if cancelled() {
@@ -113,14 +114,13 @@ impl Scan {
                             outcome,
                         });
                     }
-                })?
-        };
+                })?;
+        }
         let mut scan = Scan {
             tree,
             jobs: Some(jobs),
             epoch,
             next_job: 0,
-            worker: Some(worker),
             rules,
         };
         let root = scan.read().root();
@@ -171,9 +171,6 @@ impl Drop for Scan {
     fn drop(&mut self) {
         self.cancel();
         self.jobs = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 

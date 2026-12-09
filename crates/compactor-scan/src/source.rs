@@ -58,6 +58,7 @@ pub trait DirSource: Send + Sync {
 /// `openat` it would point somewhere else. Only a broken or crafted file system lists one. The
 /// second value counts them.
 pub fn read_dir_at(dir: BorrowedFd<'_>) -> io::Result<(Vec<RawEntry>, usize)> {
+    crate::attr::disable_dataless_materialization();
     let mut reader = BulkReader::new();
     let mut listing = Listing::default();
     while reader.fill(dir, &mut listing)? > 0 {}

@@ -183,6 +183,7 @@ impl Walk<'_> {
     }
 
     fn work(&self) {
+        attr::disable_dataless_materialization();
         let mut reader = BulkReader::new();
         let mut listing = Listing::default();
         let mut walk = Vec::new();
@@ -257,9 +258,24 @@ impl Walk<'_> {
         let Err(error) = result else {
             return;
         };
+        self.handle_read_error(work, error, listing, walk);
+    }
+
+    fn handle_read_error(
+        &self,
+        work: &Work,
+        error: io::Error,
+        listing: &mut Listing,
+        walk: &mut Vec<(EntryId, usize)>,
+    ) {
         if error.kind() == io::ErrorKind::NotFound {
             write(self.tree).remove(work.dir);
             self.changed();
+            return;
+        }
+        // A cloud-only (dataless) directory is not downloaded or descended. It stays in the tree
+        // as an empty directory with its local allocation on disk and does not count as blocked.
+        if error.raw_os_error() == Some(libc::EDEADLK) {
             return;
         }
         if let Some(other) = &self.options.blocked_dirs
@@ -411,4 +427,94 @@ fn valid_cache_tag(path: &Path) -> bool {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::attr::Meta;
+    use crate::source::{DirSource, RawEntry};
+
+    struct FailIfCalled(AtomicBool);
+
+    impl DirSource for FailIfCalled {
+        fn read_dir(&self, _path: &Path) -> io::Result<Vec<RawEntry>> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn dataless_directory_error_leaves_empty_ok_entry_without_calling_helper() {
+        let tree = RwLock::new(Tree::new(OsStr::new("/root"), 1, None));
+        let root = read(&tree).root();
+        let mut listing = Listing::default();
+        listing
+            .push(
+                b"cloud",
+                Meta {
+                    kind: Kind::Directory,
+                    state: State::Ok,
+                    nlink: 1,
+                    dev: 1,
+                    ino: 2,
+                    disk: 0,
+                    logical: 0,
+                    modified: 0,
+                    clone: None,
+                    rule: None,
+                },
+            )
+            .unwrap();
+        let mut queued = Vec::new();
+        assert!(write(&tree).insert_listing(root, &listing, false, &mut queued));
+        let cloud = queued[0].0;
+
+        let helper = Arc::new(FailIfCalled(AtomicBool::new(false)));
+        let options = ScanOptions {
+            blocked_dirs: Some(helper.clone()),
+            rules: None,
+        };
+        let cancelled = || false;
+        let walk = Walk {
+            tree: &tree,
+            options: &options,
+            cancelled: &cancelled,
+            root,
+            system: None,
+            queue: Mutex::new(Queue {
+                stack: Vec::new(),
+                active: 0,
+                stop: false,
+            }),
+            ready: Condvar::new(),
+            visited: None,
+            dirty: AtomicBool::new(false),
+            running: AtomicUsize::new(0),
+            job_thread: thread::current(),
+        };
+        let work = Work {
+            dir: cloud,
+            path: PathBuf::from("/root/cloud"),
+            in_match: false,
+        };
+        let mut walk_buf = Vec::new();
+        walk.handle_read_error(
+            &work,
+            io::Error::from_raw_os_error(libc::EDEADLK),
+            &mut listing,
+            &mut walk_buf,
+        );
+
+        assert!(!helper.0.load(Ordering::SeqCst));
+        let tree = read(&tree);
+        assert_eq!(tree.blocked_count(), 0);
+        let entry = tree.entry(cloud).unwrap();
+        assert_eq!(entry.state(), State::Ok);
+        assert_eq!(entry.items(), 0);
+        assert_eq!(entry.sizes(), crate::Sizes::default());
+    }
 }

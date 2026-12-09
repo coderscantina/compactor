@@ -27,6 +27,28 @@ const EF_SHARES_ALL_BLOCKS: u64 = 0x40;
 /// Options of both reads: extended attributes, such as the clone id, travel in the fork group.
 const OPTIONS: u32 = libc::FSOPT_ATTR_CMN_EXTENDED;
 
+// `setiopolicy_np` constants from <sys/resource.h>. Missing from the libc crate.
+const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: libc::c_int = 3;
+const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: libc::c_int = 1;
+
+unsafe extern "C" {
+    fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+}
+
+/// Prevents the current thread from downloading cloud-only (dataless) files or directories.
+/// Accessing one returns `EDEADLK` instead of blocking on File Provider.
+pub(crate) fn disable_dataless_materialization() {
+    // SAFETY: `setiopolicy_np` takes plain integer constants and applies to the current thread.
+    unsafe {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+            IOPOL_SCOPE_THREAD,
+            IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+        );
+    }
+}
+
 /// What the scanner keeps of one entry besides its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Meta {
@@ -476,5 +498,25 @@ mod tests {
             .find(|(name, _)| name == b"usr")
             .unwrap();
         assert_eq!(usr.1.state, State::Ok);
+    }
+
+    #[test]
+    fn dataless_materialization_policy_applies_to_current_thread() {
+        unsafe extern "C" {
+            fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
+        }
+        std::thread::spawn(|| {
+            disable_dataless_materialization();
+            // SAFETY: `getiopolicy_np` takes plain integer constants and reads this thread's policy.
+            let policy = unsafe {
+                getiopolicy_np(
+                    IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                    IOPOL_SCOPE_THREAD,
+                )
+            };
+            assert_eq!(policy, IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        })
+        .join()
+        .unwrap();
     }
 }
