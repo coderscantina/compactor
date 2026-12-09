@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::OsStr;
 use std::num::NonZeroU16;
+use std::ops::{Index, IndexMut};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -216,25 +217,134 @@ struct LinkNode {
     next: u32,
 }
 
-/// The names of all entries in one buffer, each as a LEB128 length and its bytes. A name already
-/// in the buffer is stored once: most names in a developer's folder repeat (`index.js`,
-/// `package.json`). On `~/Development` 18 bytes of names per entry hold 6.6 unique.
+/// Fixed-size paged storage that grows by appending chunks instead of reallocating and copying
+/// one large contiguous buffer. Eliminates peak memory doubling and macOS `Malloc Large`
+/// fragmentation. Chunk 0 grows dynamically up to `1 << SHIFT` so small trees stay tiny; later
+/// chunks allocate at full chunk size.
+struct ChunkedVec<T, const SHIFT: usize> {
+    chunks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T, const SHIFT: usize> Default for ChunkedVec<T, SHIFT> {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T, const SHIFT: usize> ChunkedVec<T, SHIFT> {
+    const CHUNK: usize = 1 << SHIFT;
+    const MASK: usize = Self::CHUNK - 1;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, value: T) {
+        let needs_chunk = self.chunks.last().is_none_or(|c| c.len() == Self::CHUNK);
+        if needs_chunk {
+            let cap = if self.chunks.is_empty() {
+                0
+            } else {
+                Self::CHUNK
+            };
+            self.chunks.push(Vec::with_capacity(cap));
+        }
+        let chunk = self.chunks.last_mut().expect("chunk exists");
+        if chunk.len() == chunk.capacity() && chunk.capacity() < Self::CHUNK {
+            let grow = (chunk.capacity() * 2).clamp(64, Self::CHUNK);
+            chunk.reserve_exact(grow - chunk.len());
+        }
+        chunk.push(value);
+        self.len += 1;
+    }
+
+    fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len {
+            return None;
+        }
+        Some(&self.chunks[index >> SHIFT][index & Self::MASK])
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.chunks.iter().flat_map(|chunk| chunk.iter())
+    }
+
+    fn truncate(&mut self, new_len: usize) {
+        if new_len >= self.len {
+            return;
+        }
+        self.len = new_len;
+        if new_len == 0 {
+            self.chunks.clear();
+            return;
+        }
+        let keep_chunks = new_len.div_ceil(Self::CHUNK);
+        self.chunks.truncate(keep_chunks);
+        let tail = new_len & Self::MASK;
+        if tail != 0 {
+            self.chunks[keep_chunks - 1].truncate(tail);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.len = 0;
+    }
+
+    fn shrink_to_fit(&mut self) {
+        if let Some(last) = self.chunks.last_mut() {
+            last.shrink_to_fit();
+        }
+        self.chunks.shrink_to_fit();
+    }
+}
+
+impl<T, const SHIFT: usize> Index<usize> for ChunkedVec<T, SHIFT> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, index: usize) -> &T {
+        &self.chunks[index >> SHIFT][index & Self::MASK]
+    }
+}
+
+impl<T, const SHIFT: usize> IndexMut<usize> for ChunkedVec<T, SHIFT> {
+    #[inline]
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        &mut self.chunks[index >> SHIFT][index & Self::MASK]
+    }
+}
+
+/// 256 KiB per name chunk. A name never straddles two chunks so lookups return `&[u8]` directly.
+const NAME_CHUNK_SHIFT: usize = 18;
+const NAME_CHUNK_SIZE: usize = 1 << NAME_CHUNK_SHIFT;
+const NAME_CHUNK_MASK: usize = NAME_CHUNK_SIZE - 1;
+
+/// The names of all entries in fixed-size chunks, each as a LEB128 length and its bytes. A name
+/// already stored is returned by its existing offset: most names in a developer's folder repeat
+/// (`index.js`, `package.json`). On `~/Development` 18 bytes of names per entry hold 6.6 unique.
 #[derive(Default)]
 struct Names {
-    bytes: Vec<u8>,
-    /// The starts of the distinct names, kept for the tree's life: freed, its blocks stay with
-    /// the allocator and count against the footprint anyway.
+    chunks: Vec<Vec<u8>>,
+    /// The encoded offsets `(chunk_idx << NAME_CHUNK_SHIFT) | byte_offset` of distinct names,
+    /// kept for the tree's life.
     seen: IndexSet,
 }
 
 impl Names {
     fn get(&self, start: u32) -> &[u8] {
-        Self::name_at(&self.bytes, start)
+        Self::name_at(&self.chunks, start)
     }
 
-    fn name_at(bytes: &[u8], start: u32) -> &[u8] {
-        let (len, at) = Self::length(bytes, start as usize);
-        &bytes[at..at + len]
+    fn name_at(chunks: &[Vec<u8>], start: u32) -> &[u8] {
+        let chunk = &chunks[(start as usize) >> NAME_CHUNK_SHIFT];
+        let offset = (start as usize) & NAME_CHUNK_MASK;
+        let (len, at) = Self::length(chunk, offset);
+        &chunk[at..at + len]
     }
 
     /// The length at `at` and where the name's bytes begin.
@@ -251,43 +361,89 @@ impl Names {
         }
     }
 
-    /// Stores `name` and returns its start, or the start of an earlier copy.
+    fn leb128_len(mut n: usize) -> usize {
+        let mut bytes = 1;
+        while n >= 0x80 {
+            n >>= 7;
+            bytes += 1;
+        }
+        bytes
+    }
+
+    /// Stores `name` and returns its encoded start, or the start of an earlier copy.
     fn add(&mut self, name: &[u8]) -> u32 {
-        let start = u32::try_from(self.bytes.len()).expect("names fit in 4 GB");
-        let bytes = &self.bytes;
+        let needed = Self::leb128_len(name.len()) + name.len();
+        let fits_last = self
+            .chunks
+            .last()
+            .is_some_and(|c| c.len() + needed <= NAME_CHUNK_SIZE);
+        let candidate_usize = if fits_last {
+            let chunk_idx = self.chunks.len() - 1;
+            (chunk_idx << NAME_CHUNK_SHIFT) | self.chunks[chunk_idx].len()
+        } else {
+            self.chunks.len() << NAME_CHUNK_SHIFT
+        };
+        let start = u32::try_from(candidate_usize).expect("names fit in 4 GB");
+        let chunks = &self.chunks;
         let found = self.seen.insert(
             start,
             hash(name),
-            |member| Self::name_at(bytes, member) == name,
-            |member| hash(Self::name_at(bytes, member)),
+            |member| Self::name_at(chunks, member) == name,
+            |member| hash(Self::name_at(chunks, member)),
         );
         if found != start {
             return found;
+        }
+        if !fits_last {
+            let cap = if self.chunks.is_empty() {
+                needed.next_power_of_two().clamp(256, NAME_CHUNK_SIZE)
+            } else {
+                NAME_CHUNK_SIZE.max(needed)
+            };
+            self.chunks.push(Vec::with_capacity(cap));
+        }
+        let chunk = self.chunks.last_mut().expect("chunk exists");
+        if chunk.len() + needed > chunk.capacity() && chunk.capacity() < NAME_CHUNK_SIZE {
+            let grow = (chunk.len() + needed)
+                .next_power_of_two()
+                .clamp(256, NAME_CHUNK_SIZE);
+            chunk.reserve_exact(grow - chunk.len());
         }
         let mut len = name.len();
         loop {
             let byte = (len & 0x7f) as u8;
             len >>= 7;
             if len == 0 {
-                self.bytes.push(byte);
+                chunk.push(byte);
                 break;
             }
-            self.bytes.push(byte | 0x80);
+            chunk.push(byte | 0x80);
         }
-        self.bytes.extend_from_slice(name);
+        chunk.extend_from_slice(name);
         start
     }
 
     fn shrink_to_fit(&mut self) {
-        self.bytes.shrink_to_fit();
+        if let Some(last) = self.chunks.last_mut() {
+            last.shrink_to_fit();
+        }
+        self.chunks.shrink_to_fit();
     }
 
     /// Keeps only the first name, the root's. The root's is a path with `/`, so no entry's name
     /// can equal it and the set starts empty, keeping its room for the rescan.
     fn keep_root(&mut self) {
-        let (len, at) = Self::length(&self.bytes, 0);
-        self.bytes.truncate(at + len);
+        if let Some(first) = self.chunks.first_mut() {
+            let (len, at) = Self::length(first, 0);
+            first.truncate(at + len);
+            self.chunks.truncate(1);
+        }
         self.seen.clear();
+    }
+
+    #[cfg(test)]
+    fn total_bytes(&self) -> usize {
+        self.chunks.iter().map(Vec::len).sum()
     }
 }
 
@@ -354,11 +510,13 @@ impl LinkGroup {
 /// After every change, each directory's sizes equal its own allocation plus the sums of its
 /// children, and its item count equals the number of entries below it.
 pub struct Tree {
-    nodes: Vec<Node>,
-    /// Per-entry kind, state and bit flags, parallel to `nodes`.
-    flags: Vec<u8>,
+    /// 16,384 nodes = 256 KiB per chunk.
+    nodes: ChunkedVec<Node, 14>,
+    /// Per-entry kind, state and bit flags, parallel to `nodes`. 16 KiB per chunk.
+    flags: ChunkedVec<u8, 14>,
     /// Per-directory totals, item count and child spans, indexed by `Node::payload`.
-    dirs: Vec<DirData>,
+    /// 8,192 dirs = 224 KiB per chunk.
+    dirs: ChunkedVec<DirData, 13>,
     /// Extra child spans for directories that received multiple non-contiguous batches.
     child_runs: Vec<ChildRun>,
     names: Names,
@@ -372,10 +530,12 @@ pub struct Tree {
     top_valid: bool,
     /// The groups by key, one per inode or clone id.
     links: IndexSet,
-    groups: Vec<LinkGroup>,
+    /// 8,192 groups = 192 KiB per chunk.
+    groups: ChunkedVec<LinkGroup, 13>,
     vacant_group: u32,
     /// Group membership chain entries, allocated only for linked or cloned files.
-    link_nodes: Vec<LinkNode>,
+    /// 16,384 entries = 128 KiB per chunk.
+    link_nodes: ChunkedVec<LinkNode, 14>,
     vacant_link_node: u32,
     blocked: u64,
     root_dev: u64,
@@ -512,18 +672,18 @@ impl Tree {
     /// A tree holding only its root directory, named by the full root path.
     pub(crate) fn new(root: &OsStr, root_dev: u64, volume: Option<Volume>) -> Tree {
         let mut tree = Tree {
-            nodes: Vec::new(),
-            flags: Vec::new(),
-            dirs: Vec::new(),
+            nodes: ChunkedVec::default(),
+            flags: ChunkedVec::default(),
+            dirs: ChunkedVec::default(),
             child_runs: Vec::new(),
             names: Names::default(),
             extra_sizes: Vec::new(),
             top: Default::default(),
             top_valid: true,
             links: IndexSet::default(),
-            groups: Vec::new(),
+            groups: ChunkedVec::default(),
             vacant_group: NONE,
-            link_nodes: Vec::new(),
+            link_nodes: ChunkedVec::default(),
             vacant_link_node: NONE,
             blocked: 0,
             root_dev,
@@ -1062,8 +1222,6 @@ impl Tree {
         if count == 0 {
             return true;
         }
-        self.nodes.reserve(count);
-        self.flags.reserve(count);
         let first_new = u32::try_from(self.nodes.len()).expect("fewer than 4 billion entries");
         let mut delta_sizes = Sizes::default();
         let mut max_modified = 0u32;
@@ -1628,7 +1786,7 @@ pub(crate) mod tests {
         wait(job);
         let root = scan.read().root();
         let old = find(&scan.read(), "a/one");
-        let lengths = |tree: &Tree| (tree.nodes.len(), tree.names.bytes.len());
+        let lengths = |tree: &Tree| (tree.nodes.len(), tree.names.total_bytes());
 
         wait(scan.rescan(root));
         let once = lengths(&scan.read());
