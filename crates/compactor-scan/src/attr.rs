@@ -254,6 +254,19 @@ pub(crate) fn stat(path: &Path, follow: bool) -> io::Result<Meta> {
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
+/// Opens a direct child directory relative to an already open parent directory, without following
+/// symlinks. Uses a stack buffer for the NUL-terminated name so common names allocate nothing.
+pub(crate) fn open_dir_at(parent: BorrowedFd<'_>, name: &[u8]) -> io::Result<OwnedFd> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    open_at_fd(parent.as_raw_fd(), name, flags)
+}
+
+/// Opens a file relative to an open directory without following symlinks.
+pub(crate) fn open_file_at(parent: BorrowedFd<'_>, name: &[u8]) -> io::Result<OwnedFd> {
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    open_at_fd(parent.as_raw_fd(), name, flags)
+}
+
 /// Opens a directory for reading. Paths of `PATH_MAX` bytes and more are opened in steps
 /// relative to an open directory. `follow` follows a symlink in the last component.
 pub(crate) fn open_dir(path: &Path, follow: bool) -> io::Result<OwnedFd> {
@@ -266,7 +279,7 @@ pub(crate) fn open_dir(path: &Path, follow: bool) -> io::Result<OwnedFd> {
     };
     let limit = libc::PATH_MAX as usize - 1;
     if bytes.len() <= limit {
-        return open_at(None, bytes, last);
+        return open_at_fd(libc::AT_FDCWD, bytes, last);
     }
     let mut dir: Option<OwnedFd> = None;
     let mut rest = bytes;
@@ -277,18 +290,32 @@ pub(crate) fn open_dir(path: &Path, follow: bool) -> io::Result<OwnedFd> {
             .rposition(|byte| *byte == b'/')
             .filter(|cut| *cut > 0)
             .ok_or(io::ErrorKind::InvalidFilename)?;
-        dir = Some(open_at(dir.as_ref(), &rest[..cut], flags)?);
+        let parent_fd = dir.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+        dir = Some(open_at_fd(parent_fd, &rest[..cut], flags)?);
         rest = &rest[cut + 1..];
     }
-    open_at(dir.as_ref(), rest, last)
+    let parent_fd = dir.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    open_at_fd(parent_fd, rest, last)
 }
 
-fn open_at(dir: Option<&OwnedFd>, path: &[u8], flags: i32) -> io::Result<OwnedFd> {
-    let path = CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let dir = dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+fn open_at_fd(dir: i32, path: &[u8], flags: i32) -> io::Result<OwnedFd> {
+    if path.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut stack = [0u8; 1024];
+    let owned: CString;
+    let ptr = if path.len() < stack.len() {
+        stack[..path.len()].copy_from_slice(path);
+        stack[path.len()] = 0;
+        stack.as_ptr().cast()
+    } else {
+        owned = CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        owned.as_ptr()
+    };
     loop {
-        // SAFETY: `path` is NUL terminated and `dir` is open or AT_FDCWD.
-        let fd = unsafe { libc::openat(dir, path.as_ptr(), flags) };
+        // SAFETY: `ptr` points to a NUL-terminated buffer live for the call, and `dir` is open
+        // or `AT_FDCWD`.
+        let fd = unsafe { libc::openat(dir, ptr, flags) };
         if fd >= 0 {
             // SAFETY: openat returned a new descriptor that nothing else owns.
             return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
