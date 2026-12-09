@@ -1,23 +1,21 @@
 # Status
 
-Updated 2026-11-29. Compactor 26.11.29 is released: `main` and the tag `v26.11.29` are pushed and the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.11.29). It holds the UX council fixes on top of 26.11.27. The cask in `coderscantina/homebrew-tap` points at it. Read by agents at the start of a thread; rewrite it before handing back.
+Updated 2026-12-09. Read by agents at the start of a thread; rewrite it before handing back. The repo folder is now `~/Development/products/compactor` (was `sweeper`), and the T3 project is named compactor.
 
 ## Branches
 
-- `main`: pushed, level with `origin/main`.
-- No other branches. `ux/council` is merged and deleted. A council of Claude Opus and GPT Sol scored usability, ease of use, efficiency and UX over five rounds, and each round's findings were fixed. Opus ended at 9.5 / 9.5 / 9.6 / 9.5. Sol's last full score is 9.3 / 9.4 / 9.5 / 9.2 in round 5; its two findings from that round are fixed, and its round 6 stopped at a usage limit after confirming both, without a score. The rules that came out of it are in [design.md](design.md).
-- No worktrees.
+- `main`: two commits ahead of `origin/main`, not pushed. `db8c863` stops scans from downloading cloud-only (dataless) folders and makes `Scan::drop` detach instead of joining, which caused the UI hangs in the 26.11.29 reports. `6078b0b` runs Quick Look's panel calls on the main queue, which caused the Dec 1 abort. Checks pass; Quick Look was not tried on screen. Next: a patch release once Mike agrees.
+- `t3/scan-performance-memory` in the worktree `~/.t3/worktrees/compactor/t3-2d7dd65a-85414164cb664951`: a Gemini 4 Neon agent is working on scan speed and memory footprint (it may commit to `perf/scan-and-memory`), with its own target dir `~/.cache/compactor-target-perf`. Review it, then ask Mike before merging; remove the worktree and target dir afterwards.
 
 ## Outside this repo
 
 - `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.29), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
-- Mike's Trash holds `old-video.mov`, 80 MB of random bytes from the milestone 10 demo. Safe to empty. The shell has no Full Disk Access, so it couldn't remove it.
+- Mike's Trash holds `old-video.mov`, 80 MB of random bytes from the milestone 10 demo. Safe to empty.
+- Released binaries are stripped and no dSYM is kept, so crash reports can't be symbolicated. Follow-up: have `scripts/bundle.sh` keep one per release.
 
 ## Uncommitted work
 
-None. Milestone 10, see [the brief](milestones/10-insight-and-rules.md) and [the evidence](evidence/m10-insight-and-rules.md): clones counted once, modification times per entry, 17 more built-in rules, the `CACHEDIR.TAG` rule, `[[disable]]`, the largest files lens, the age column, the preview's notes, the measured free space, the deletion log, the snapshot count and the simulator names. Decision [0011](decisions/0011-clones-dates-and-the-largest-files-lens.md). Screenshots in `docs/evidence/m10/` (ignored by Git).
-
-`dist/` (ignored) holds the released `Compactor.app` and `Compactor-26.11.29.dmg`, beside the two earlier DMGs. The notary profile `compactor` is in Mike's keychain for the next `./release.sh --keychain-profile=compactor`.
+None on `main`. `dist/` (ignored) holds the released 26.11.29 app and DMGs.
 
 ## Running
 
