@@ -399,10 +399,22 @@ fn rows(
     };
     let palette = theme::palette(cx);
     let focused = this.navigator.active() == column_index && this.focus.is_focused(window);
+    let mode = this.navigator.mode();
     let tree = this.scan.read();
+    // On a volume root the rows are shares of the used space, the row not accounted for included.
+    let Some(parent) = tree.entry(column.dir()).map(|entry| {
+        entry.size(mode)
+            + this.held_size(&tree, column.dir(), mode)
+            + column.not_accounted_for().unwrap_or(0)
+    }) else {
+        return range
+            .map(|_| div().h(ROW_HEIGHT).into_any_element())
+            .collect();
+    };
     range
         .map(|index| {
-            let Some(mut data) = row_data(this, &tree, column, index, focused, cx) else {
+            let Some(mut data) = row_data(this, &tree, column, index, mode, parent, focused, cx)
+            else {
                 // The scanner replaced the entry since this frame started; it is gone next frame.
                 return div().h(ROW_HEIGHT).into_any_element();
             };
@@ -425,19 +437,17 @@ fn rows(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_data(
     this: &ScanWindow,
     tree: &Tree,
     column: &Column,
     index: usize,
+    mode: compactor_scan::SizeMode,
+    parent: u64,
     focused: bool,
     cx: &App,
 ) -> Option<RowData> {
-    let mode = this.navigator.mode();
-    // On a volume root the rows are shares of the used space, the row not accounted for included.
-    let parent = tree.entry(column.dir())?.size(mode)
-        + this.held_size(tree, column.dir(), mode)
-        + column.not_accounted_for().unwrap_or(0);
     let share = |size: u64| {
         if parent == 0 {
             0.0

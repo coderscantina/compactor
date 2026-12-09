@@ -763,6 +763,27 @@ impl Tree {
         (missing > volume.used / 100).then_some(missing)
     }
 
+    /// An O(1) stamp that changes whenever direct children are added to `id` (or its child list
+    /// is reset). Lets views skip re-iterating a directory's children when only deeper subtrees
+    /// changed.
+    pub fn children_stamp(&self, id: EntryId) -> u64 {
+        let Some(entry) = self.entry(id) else {
+            return 0;
+        };
+        if entry.kind() != Kind::Directory {
+            return 0;
+        }
+        let dir = &self.dirs[entry.node().payload as usize];
+        let start = dir.child_start;
+        let len = dir.child_len;
+        if len & CHILD_MULTI_RUN == 0 {
+            u64::from(start) << 32 | u64::from(len)
+        } else {
+            let head_len = self.child_runs[start as usize].len;
+            u64::from(start) << 32 | u64::from(head_len | CHILD_MULTI_RUN)
+        }
+    }
+
     /// The children of a directory, unsorted.
     pub fn children(&self, id: EntryId) -> impl Iterator<Item = EntryId> + '_ {
         let (cur, end, next_run) = match self.entry(id) {

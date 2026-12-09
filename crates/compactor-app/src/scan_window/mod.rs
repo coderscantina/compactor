@@ -382,6 +382,7 @@ impl ScanWindow {
         self.dirty = true;
         self.resort_due = true;
         self.detail = detail::Detail::default();
+        self.reclaimable.invalidate_lens();
         cx.notify();
     }
 
