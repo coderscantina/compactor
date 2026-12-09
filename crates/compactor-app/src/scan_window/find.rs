@@ -36,6 +36,24 @@ const STEP: usize = 20_000;
 /// How often the snapshot is taken again while a scan runs.
 const REFRESH: Duration = Duration::from_secs(1);
 
+/// Entries per chunk in [`Snapshot::entries`]: 16,384 * 12 bytes = 192 KiB per chunk, avoiding
+/// multi-MB `Vec` doubling reallocations during snapshot construction.
+const ENTRY_CHUNK_SHIFT: usize = 14;
+const ENTRY_CHUNK_LEN: usize = 1 << ENTRY_CHUNK_SHIFT;
+const ENTRY_CHUNK_MASK: usize = ENTRY_CHUNK_LEN - 1;
+/// Sentinel in [`SnapshotEntry::size`] for entries of `u32::MAX` bytes or more, stored in
+/// [`Snapshot::big_sizes`].
+const BIG_SIZE: u32 = u32::MAX;
+
+/// 12 bytes per entry (down from 20): slot index (generation stored once on [`Snapshot`]),
+/// distinct-name index, and 32-bit size (overflowing to [`Snapshot::big_sizes`] at 4 GiB).
+#[derive(Clone, Copy)]
+struct SnapshotEntry {
+    slot: u32,
+    name_of: u32,
+    size: u32,
+}
+
 /// The entries of a scan with their names and sizes, for searching off the main thread. Each
 /// distinct name is kept and matched once: on `~/Development` 1.7 million entries share about a
 /// third as many names.
@@ -44,24 +62,41 @@ pub struct Snapshot {
     names: String,
     /// Where each distinct name ends in `names`.
     ends: Vec<u32>,
-    ids: Vec<EntryId>,
-    /// Each entry's name, as an index into `ends`.
-    name_of: Vec<u32>,
-    sizes: Vec<u64>,
+    /// Any non-root id from this scan generation, used to reconstruct `EntryId` for results.
+    template: Option<EntryId>,
+    /// Chunked entries, 12 bytes each, avoiding large `Vec` doubling spikes.
+    entries: Vec<Vec<SnapshotEntry>>,
+    len: usize,
+    /// Exact sizes for the few entries of `BIG_SIZE` bytes or more, keyed by snapshot index.
+    big_sizes: HashMap<u32, u64>,
 }
 
 impl Snapshot {
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.len == 0
     }
 
     fn name(&self, index: usize) -> &str {
         let start = index.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
         &self.names[start..self.ends[index] as usize]
+    }
+
+    #[inline]
+    fn entry(&self, index: usize) -> SnapshotEntry {
+        self.entries[index >> ENTRY_CHUNK_SHIFT][index & ENTRY_CHUNK_MASK]
+    }
+
+    #[inline]
+    fn size_of(&self, index: usize, entry: SnapshotEntry) -> u64 {
+        if entry.size == BIG_SIZE {
+            self.big_sizes[&(index as u32)]
+        } else {
+            u64::from(entry.size)
+        }
     }
 }
 
@@ -80,9 +115,10 @@ impl SnapshotBuilder {
             snapshot: Snapshot {
                 names: String::new(),
                 ends: Vec::new(),
-                ids: Vec::new(),
-                name_of: Vec::new(),
-                sizes: Vec::new(),
+                template: None,
+                entries: Vec::new(),
+                len: 0,
+                big_sizes: HashMap::new(),
             },
             copied: HashMap::new(),
             stack: tree.children(tree.root()).collect(),
@@ -101,14 +137,42 @@ impl SnapshotBuilder {
                 continue;
             };
             let snapshot = &mut self.snapshot;
+            snapshot.template.get_or_insert(id);
             let name = *self.copied.entry(entry.name_key()).or_insert_with(|| {
                 snapshot.names.push_str(&entry.name().to_string_lossy());
                 snapshot.ends.push(snapshot.names.len() as u32);
                 snapshot.ends.len() as u32 - 1
             });
-            snapshot.ids.push(id);
-            snapshot.name_of.push(name);
-            snapshot.sizes.push(entry.size(self.mode));
+            let raw_size = entry.size(self.mode);
+            let packed_size = if raw_size < u64::from(BIG_SIZE) {
+                raw_size as u32
+            } else {
+                snapshot.big_sizes.insert(snapshot.len as u32, raw_size);
+                BIG_SIZE
+            };
+            if snapshot
+                .entries
+                .last()
+                .is_none_or(|chunk| chunk.len() == ENTRY_CHUNK_LEN)
+            {
+                let cap = if snapshot.entries.is_empty() {
+                    0
+                } else {
+                    ENTRY_CHUNK_LEN
+                };
+                snapshot.entries.push(Vec::with_capacity(cap));
+            }
+            let chunk = snapshot.entries.last_mut().expect("chunk exists");
+            if chunk.len() == chunk.capacity() && chunk.capacity() < ENTRY_CHUNK_LEN {
+                let grow = (chunk.capacity() * 2).clamp(256, ENTRY_CHUNK_LEN);
+                chunk.reserve_exact(grow - chunk.len());
+            }
+            chunk.push(SnapshotEntry {
+                slot: id.slot(),
+                name_of: name,
+                size: packed_size,
+            });
+            snapshot.len += 1;
             self.stack.extend(tree.children(id));
         }
         self.stack.is_empty()
@@ -119,9 +183,10 @@ impl SnapshotBuilder {
         let mut snapshot = self.snapshot;
         snapshot.names.shrink_to_fit();
         snapshot.ends.shrink_to_fit();
-        snapshot.ids.shrink_to_fit();
-        snapshot.name_of.shrink_to_fit();
-        snapshot.sizes.shrink_to_fit();
+        if let Some(last) = snapshot.entries.last_mut() {
+            last.shrink_to_fit();
+        }
+        snapshot.entries.shrink_to_fit();
         snapshot
     }
 }
@@ -137,20 +202,63 @@ pub fn search(
     query: &str,
     cancelled: &AtomicBool,
 ) -> Option<(Vec<EntryId>, usize)> {
-    let scores: Vec<i32> = in_parts(snapshot.ends.len(), cancelled, |range| {
+    let Some(template) = snapshot.template else {
+        return Some((Vec::new(), 0));
+    };
+    let name_count = snapshot.ends.len();
+    let mut scores = vec![MISS; name_count];
+    if name_count <= 4096 {
         let mut matcher = Matcher::new(query);
-        range
-            .map(|index| matcher.score(snapshot.name(index)).unwrap_or(MISS))
-            .collect::<Vec<_>>()
-    })?
-    .concat();
+        for (index, slot) in scores.iter_mut().enumerate() {
+            if let Some(score) = matcher.score(snapshot.name(index)) {
+                *slot = score;
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+    } else {
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        let chunk = name_count.div_ceil(threads).max(4096);
+        let aborted = std::thread::scope(|scope| {
+            let workers: Vec<_> = scores
+                .chunks_mut(chunk)
+                .enumerate()
+                .map(|(part, slice)| {
+                    let base = part * chunk;
+                    scope.spawn(move || {
+                        let mut matcher = Matcher::new(query);
+                        for (offset, block) in slice.chunks_mut(16_384).enumerate() {
+                            if cancelled.load(Ordering::Relaxed) {
+                                return true;
+                            }
+                            let start = base + offset * 16_384;
+                            for (i, slot) in block.iter_mut().enumerate() {
+                                if let Some(score) = matcher.score(snapshot.name(start + i)) {
+                                    *slot = score;
+                                }
+                            }
+                        }
+                        false
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .any(|worker| worker.join().expect("a search thread doesn't panic"))
+        });
+        if aborted {
+            return None;
+        }
+    }
     let parts = in_parts(snapshot.len(), cancelled, |range| {
         let mut hits = Vec::new();
         let mut total = 0;
         for index in range {
-            let score = scores[snapshot.name_of[index] as usize];
+            let entry = snapshot.entry(index);
+            let score = scores[entry.name_of as usize];
             if score != MISS {
-                hits.push((score, snapshot.sizes[index], index as u32));
+                hits.push((score, snapshot.size_of(index, entry), entry.slot));
                 total += 1;
                 // Keeps memory flat for a query that matches nearly everything.
                 if hits.len() >= 8 * LIMIT {
@@ -170,7 +278,7 @@ pub fn search(
     best(&mut hits);
     let ids = hits
         .into_iter()
-        .map(|(_, _, index)| snapshot.ids[index as usize])
+        .map(|(_, _, slot)| template.with_slot(slot))
         .collect();
     Some((ids, total))
 }
@@ -652,5 +760,18 @@ mod tests {
     fn a_cancelled_search_returns_nothing() {
         let tree = TreeBuilder::new("/r").file("a", 1, 1).build();
         assert!(search(&snapshot(&tree), "a", &AtomicBool::new(true)).is_none());
+    }
+
+    #[test]
+    fn large_sizes_past_32_bits_rank_in_order() {
+        let big = 1u64 << 33;
+        let tree = TreeBuilder::new("/r")
+            .file("a/item", big, big)
+            .file("b/item", big + 4096, big + 4096)
+            .file("c/item", 4096, 4096)
+            .build();
+        let (ids, total) = search(&snapshot(&tree), "item", &AtomicBool::new(false)).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(names(&tree, &ids), ["/r/b/item", "/r/a/item", "/r/c/item"]);
     }
 }

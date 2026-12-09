@@ -27,6 +27,21 @@ pub struct EntryId {
     generation: u32,
 }
 
+impl EntryId {
+    /// The entry's 32-bit slot index inside its tree generation.
+    pub fn slot(self) -> u32 {
+        self.index
+    }
+
+    /// Reconstructs an id in the same generation at another slot.
+    pub fn with_slot(self, slot: u32) -> EntryId {
+        EntryId {
+            index: slot,
+            generation: self.generation,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     File,
