@@ -4,8 +4,9 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,6 +26,12 @@ const MAX_WORKERS: usize = 8;
 /// A directory with more entries than this is inserted in chunks, so its rows appear while it
 /// is read.
 const CHUNK: usize = 4096;
+/// Maximum open directory descriptors held along one worker's local depth-first stack. Keeps
+/// total descriptors well under macOS's 256 default soft limit (`8 * 17 = 136`).
+const MAX_LOCAL_FD_DEPTH: usize = 16;
+/// Share subdirectories onto the global queue whenever fewer than this many items are queued or
+/// any worker is idle.
+const SHARE_TARGET: usize = 32;
 
 /// Re-reads `target` and everything below it into the tree. A directory is emptied first and
 /// fills again batch by batch. Rescanning the root also re-reads the volume figures.
@@ -77,12 +84,16 @@ pub(crate) fn rescan(
                 in_match,
             }],
             active: 0,
+            waiting: 0,
             stop: false,
         }),
+        queued: AtomicUsize::new(1),
+        waiting: AtomicUsize::new(0),
         ready: Condvar::new(),
         visited: volume::has_directory_links(&path)
             .then(|| Mutex::new(HashSet::from([(meta.dev, meta.ino)]))),
         dirty: AtomicBool::new(false),
+        job_waiting: AtomicBool::new(false),
         running: AtomicUsize::new(0),
         job_thread: thread::current(),
     };
@@ -107,7 +118,30 @@ struct Queue {
     stack: Vec<Work>,
     /// Directories being read.
     active: usize,
+    /// Workers currently waiting on `ready`.
+    waiting: usize,
     stop: bool,
+}
+
+/// Reusable per-worker buffers for bulk reads and local depth-first traversal.
+struct WorkerBufs {
+    reader: BulkReader,
+    listing: Listing,
+    walk: Vec<(EntryId, usize)>,
+    sub_names: Vec<u8>,
+    sub_dirs: Vec<(EntryId, usize, usize, bool)>,
+}
+
+impl WorkerBufs {
+    fn new() -> WorkerBufs {
+        WorkerBufs {
+            reader: BulkReader::new(),
+            listing: Listing::default(),
+            walk: Vec::new(),
+            sub_names: Vec::new(),
+            sub_dirs: Vec::new(),
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -119,12 +153,18 @@ struct Walk<'a> {
     /// system, among them the data volume that `/` already reaches through firmlinks.
     system: Option<&'a Path>,
     queue: Mutex<Queue>,
+    /// Approximate length of `queue.stack`, checked without locking before sharing local subdirs.
+    queued: AtomicUsize,
+    /// Approximate `queue.waiting`, checked without locking before sharing local subdirs.
+    waiting: AtomicUsize,
     ready: Condvar,
     /// Directories read in this job by device and inode, so each is read once. `None` on APFS,
     /// which reaches no directory twice: about 40 bytes a directory saved.
     visited: Option<Mutex<HashSet<(u64, u64)>>>,
     /// The tree changed since the last progress event.
     dirty: AtomicBool,
+    /// The job thread is parked waiting for the next change, not throttling.
+    job_waiting: AtomicBool,
     running: AtomicUsize,
     job_thread: Thread,
 }
@@ -172,7 +212,13 @@ impl Walk<'_> {
                     progress();
                     last = Some(Instant::now());
                 } else {
-                    thread::park_timeout(PROGRESS_INTERVAL);
+                    self.job_waiting.store(true, Ordering::Release);
+                    if !self.dirty.load(Ordering::Acquire)
+                        && self.running.load(Ordering::Acquire) > 0
+                    {
+                        thread::park_timeout(PROGRESS_INTERVAL);
+                    }
+                    self.job_waiting.store(false, Ordering::Relaxed);
                 }
             }
             for thread in threads {
@@ -184,11 +230,16 @@ impl Walk<'_> {
 
     fn work(&self) {
         attr::disable_dataless_materialization();
-        let mut reader = BulkReader::new();
-        let mut listing = Listing::default();
-        let mut walk = Vec::new();
-        while let Some(work) = self.next() {
-            self.read_dir(&work, &mut reader, &mut listing, &mut walk);
+        let mut bufs = WorkerBufs::new();
+        while let Some(mut work) = self.next() {
+            match attr::open_dir(&work.path, work.dir == self.root) {
+                Ok(fd) => {
+                    self.walk_open(fd, work.dir, &mut work.path, work.in_match, 0, &mut bufs);
+                }
+                Err(error) => {
+                    self.handle_read_error(work.dir, &work.path, work.in_match, error, &mut bufs);
+                }
+            }
             let mut queue = lock(&self.queue);
             queue.active -= 1;
             if queue.active == 0 && queue.stack.is_empty() {
@@ -211,6 +262,7 @@ impl Walk<'_> {
                 return None;
             }
             if let Some(work) = queue.stack.pop() {
+                self.queued.store(queue.stack.len(), Ordering::Relaxed);
                 queue.active += 1;
                 return Some(work);
             }
@@ -219,57 +271,160 @@ impl Walk<'_> {
                 self.ready.notify_all();
                 return None;
             }
+            queue.waiting += 1;
+            self.waiting.store(queue.waiting, Ordering::Relaxed);
             queue = self
                 .ready
                 .wait(queue)
                 .unwrap_or_else(PoisonError::into_inner);
+            queue.waiting -= 1;
+            self.waiting.store(queue.waiting, Ordering::Relaxed);
         }
     }
 
-    fn read_dir(
+    /// Reads an already-open directory and descends locally via relative `openat` while sharing
+    /// work onto the global queue whenever other workers could run dry.
+    fn walk_open(
         &self,
-        work: &Work,
-        reader: &mut BulkReader,
-        listing: &mut Listing,
-        walk: &mut Vec<(EntryId, usize)>,
+        fd: OwnedFd,
+        dir: EntryId,
+        path: &mut PathBuf,
+        in_match: bool,
+        depth: usize,
+        bufs: &mut WorkerBufs,
     ) {
-        listing.clear();
+        let base_dirs = bufs.sub_dirs.len();
+        let base_names = bufs.sub_names.len();
         let mut inserted = false;
-        let result = attr::open_dir(&work.path, work.dir == self.root).and_then(|dir| {
-            while !(self.cancelled)() {
-                match reader.fill(dir.as_fd(), listing) {
-                    Ok(0) => break,
-                    Ok(_) if listing.len() < CHUNK => {}
-                    Ok(_) => {
-                        if !self.insert(work, listing, walk, inserted) {
-                            return Ok(());
-                        }
-                        inserted = true;
-                        listing.clear();
+        let mut read_error = None;
+        bufs.listing.clear();
+        while !(self.cancelled)() {
+            match bufs.reader.fill(fd.as_fd(), &mut bufs.listing) {
+                Ok(0) => break,
+                Ok(_) if bufs.listing.len() < CHUNK => {}
+                Ok(_) => {
+                    if !self.insert_local(dir, path, in_match, Some(fd.as_fd()), inserted, bufs) {
+                        bufs.sub_dirs.truncate(base_dirs);
+                        bufs.sub_names.truncate(base_names);
+                        return;
                     }
-                    // A directory that fails partway keeps the chunks already inserted.
-                    Err(_) if inserted => break,
-                    Err(error) => return Err(error),
+                    inserted = true;
+                    bufs.listing.clear();
+                }
+                // A directory that fails partway keeps the chunks already inserted.
+                Err(_) if inserted => break,
+                Err(error) => {
+                    read_error = Some(error);
+                    break;
                 }
             }
-            self.insert(work, listing, walk, inserted);
-            Ok(())
-        });
-        let Err(error) = result else {
+        }
+        if let Some(error) = read_error {
+            drop(fd);
+            bufs.sub_dirs.truncate(base_dirs);
+            bufs.sub_names.truncate(base_names);
+            self.handle_read_error(dir, path, in_match, error, bufs);
             return;
+        }
+        if !self.insert_local(dir, path, in_match, Some(fd.as_fd()), inserted, bufs) {
+            bufs.sub_dirs.truncate(base_dirs);
+            bufs.sub_names.truncate(base_names);
+            return;
+        }
+
+        let count = bufs.sub_dirs.len() - base_dirs;
+        if count == 0 || (self.cancelled)() {
+            bufs.sub_dirs.truncate(base_dirs);
+            bufs.sub_names.truncate(base_names);
+            return;
+        }
+
+        // Push all subdirectories to the global queue once the per-worker fd depth limit is hit,
+        // or share half when other workers are idle or the global queue is low.
+        let share = if depth >= MAX_LOCAL_FD_DEPTH {
+            count
+        } else if count > 1
+            && (self.waiting.load(Ordering::Relaxed) > 0
+                || self.queued.load(Ordering::Relaxed) < SHARE_TARGET)
+        {
+            count / 2
+        } else {
+            0
         };
-        self.handle_read_error(work, error, listing, walk);
+
+        if share > 0 {
+            self.enqueue_range(path, bufs, base_dirs..base_dirs + share);
+        }
+
+        let local_start = base_dirs + share;
+        for index in local_start..bufs.sub_dirs.len() {
+            if (self.cancelled)() {
+                break;
+            }
+            let (child_dir, name_start, name_len, child_in_match) = bufs.sub_dirs[index];
+            let name_end = name_start + name_len;
+            match attr::open_dir_at(fd.as_fd(), &bufs.sub_names[name_start..name_end]) {
+                Ok(child_fd) => {
+                    path.push(OsStr::from_bytes(&bufs.sub_names[name_start..name_end]));
+                    self.walk_open(child_fd, child_dir, path, child_in_match, depth + 1, bufs);
+                    path.pop();
+                }
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                    // Out of descriptors: spill this and remaining siblings to the global queue
+                    // so `fd` closes when this frame returns.
+                    self.enqueue_range(path, bufs, index..bufs.sub_dirs.len());
+                    break;
+                }
+                Err(error) => {
+                    path.push(OsStr::from_bytes(&bufs.sub_names[name_start..name_end]));
+                    self.handle_read_error(child_dir, path, child_in_match, error, bufs);
+                    path.pop();
+                }
+            }
+        }
+
+        bufs.sub_dirs.truncate(base_dirs);
+        bufs.sub_names.truncate(base_names);
+    }
+
+    fn enqueue_range(&self, parent_path: &Path, bufs: &WorkerBufs, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let pushed = range.len();
+        let mut queue = lock(&self.queue);
+        queue.stack.reserve(pushed);
+        for index in range {
+            let (dir, name_start, name_len, in_match) = bufs.sub_dirs[index];
+            let name = &bufs.sub_names[name_start..name_start + name_len];
+            queue.stack.push(Work {
+                dir,
+                path: parent_path.join(OsStr::from_bytes(name)),
+                in_match,
+            });
+        }
+        self.queued.store(queue.stack.len(), Ordering::Relaxed);
+        let waiting = queue.waiting;
+        drop(queue);
+        if waiting > 0 {
+            if pushed == 1 {
+                self.ready.notify_one();
+            } else {
+                self.ready.notify_all();
+            }
+        }
     }
 
     fn handle_read_error(
         &self,
-        work: &Work,
+        dir: EntryId,
+        path: &Path,
+        in_match: bool,
         error: io::Error,
-        listing: &mut Listing,
-        walk: &mut Vec<(EntryId, usize)>,
+        bufs: &mut WorkerBufs,
     ) {
         if error.kind() == io::ErrorKind::NotFound {
-            write(self.tree).remove(work.dir);
+            write(self.tree).remove(dir);
             self.changed();
             return;
         }
@@ -279,38 +434,45 @@ impl Walk<'_> {
             return;
         }
         if let Some(other) = &self.options.blocked_dirs
-            && let Ok(entries) = other.read_dir(&work.path)
+            && let Ok(entries) = other.read_dir(path)
         {
-            listing.clear();
+            bufs.listing.clear();
             for raw in &entries {
-                if listing.push(raw.name.as_bytes(), raw.meta()).is_err() {
+                if bufs.listing.push(raw.name.as_bytes(), raw.meta()).is_err() {
                     break;
                 }
             }
-            self.insert(work, listing, walk, false);
+            let base_dirs = bufs.sub_dirs.len();
+            let base_names = bufs.sub_names.len();
+            if self.insert_local(dir, path, in_match, None, false, bufs) {
+                self.enqueue_range(path, bufs, base_dirs..bufs.sub_dirs.len());
+            }
+            bufs.sub_dirs.truncate(base_dirs);
+            bufs.sub_names.truncate(base_names);
             return;
         }
-        write(self.tree).mark_blocked(work.dir);
+        write(self.tree).mark_blocked(dir);
         self.changed();
     }
 
-    /// Inserts a listing below `work.dir`, tags the directories a rule matches and queues the
-    /// directories. `chunked` says earlier chunks of the directory are in the tree already.
-    /// Returns `false` when the directory was removed from the tree meanwhile.
-    fn insert(
+    /// Inserts `bufs.listing` below `dir`, tags matched directories and appends subdirectories to
+    /// `bufs.sub_dirs` / `bufs.sub_names`. Returns `false` when `dir` was removed meanwhile.
+    fn insert_local(
         &self,
-        work: &Work,
-        listing: &mut Listing,
-        walk: &mut Vec<(EntryId, usize)>,
+        dir: EntryId,
+        path: &Path,
+        in_match: bool,
+        dir_fd: Option<BorrowedFd<'_>>,
         chunked: bool,
+        bufs: &mut WorkerBufs,
     ) -> bool {
-        if listing.is_empty() {
+        if bufs.listing.is_empty() {
             return true;
         }
-        let skip_volumes = self.system == Some(work.path.as_path());
+        let skip_volumes = self.system == Some(path);
         {
             let mut visited = self.visited.as_ref().map(lock);
-            for (name, meta) in listing.iter_mut() {
+            for (name, meta) in bufs.listing.iter_mut() {
                 if meta.kind != Kind::Directory || meta.state != State::Ok {
                     continue;
                 }
@@ -323,27 +485,25 @@ impl Walk<'_> {
                 }
             }
         }
-        let in_match = work.in_match || self.cache_tagged(work, listing, chunked);
+        let in_match = in_match || self.cache_tagged(dir, path, dir_fd, &bufs.listing, chunked);
         if !in_match && let Some(rules) = &self.options.rules {
-            self.match_rules(rules, work, listing, chunked);
+            self.match_rules(rules, dir, path, &mut bufs.listing, chunked);
         }
-        walk.clear();
-        if !write(self.tree).insert_listing(work.dir, listing, in_match, walk) {
+        bufs.walk.clear();
+        if !write(self.tree).insert_listing(dir, &bufs.listing, in_match, &mut bufs.walk) {
             return false;
         }
         self.changed();
-        if !walk.is_empty() {
-            let mut queue = lock(&self.queue);
-            queue.stack.extend(walk.iter().map(|&(dir, index)| {
-                let (name, meta) = listing.get(index);
-                Work {
-                    dir,
-                    path: work.path.join(OsStr::from_bytes(name)),
-                    in_match: in_match || meta.rule.is_some(),
-                }
-            }));
-            drop(queue);
-            self.ready.notify_all();
+        for &(child_dir, index) in &bufs.walk {
+            let (name, meta) = bufs.listing.get(index);
+            let name_start = bufs.sub_names.len();
+            bufs.sub_names.extend_from_slice(name);
+            bufs.sub_dirs.push((
+                child_dir,
+                name_start,
+                name.len(),
+                in_match || meta.rule.is_some(),
+            ));
         }
         true
     }
@@ -351,13 +511,20 @@ impl Walk<'_> {
     /// Whether the directory being read is tagged as a cache: it isn't the root, holds a valid
     /// `CACHEDIR.TAG` and isn't matched already. The tag is looked for in the first chunk only; a
     /// later chunk asks the tree whether the first one tagged it.
-    fn cache_tagged(&self, work: &Work, listing: &Listing, chunked: bool) -> bool {
-        if work.in_match || work.dir == self.root {
+    fn cache_tagged(
+        &self,
+        dir: EntryId,
+        path: &Path,
+        dir_fd: Option<BorrowedFd<'_>>,
+        listing: &Listing,
+        chunked: bool,
+    ) -> bool {
+        if dir == self.root {
             return false;
         }
         if chunked {
             return read(self.tree)
-                .entry(work.dir)
+                .entry(dir)
                 .is_some_and(|entry| entry.rule().is_some());
         }
         let Some(rule) = self
@@ -371,17 +538,31 @@ impl Walk<'_> {
         let holds_tag = listing
             .iter()
             .any(|(name, meta)| meta.kind == Kind::File && name == CACHE_TAG.as_bytes());
-        if !holds_tag || !valid_cache_tag(&work.path.join(CACHE_TAG)) {
+        if !holds_tag {
             return false;
         }
-        write(self.tree).tag(work.dir, rule);
+        let valid = match dir_fd {
+            Some(fd) => valid_cache_tag_at(fd),
+            None => valid_cache_tag(&path.join(CACHE_TAG)),
+        };
+        if !valid {
+            return false;
+        }
+        write(self.tree).tag(dir, rule);
         true
     }
 
     /// Sets the rule of every directory in the listing that a rule matches. A sibling is looked
     /// up in the listing, and for a directory read in chunks also among the entries of earlier
     /// chunks. A sibling in a later chunk than the match is missed.
-    fn match_rules(&self, rules: &RuleSet, work: &Work, listing: &mut Listing, chunked: bool) {
+    fn match_rules(
+        &self,
+        rules: &RuleSet,
+        dir: EntryId,
+        path: &Path,
+        listing: &mut Listing,
+        chunked: bool,
+    ) {
         for index in 0..listing.len() {
             let (name, meta) = listing.get(index);
             if meta.kind != Kind::Directory || meta.state != State::Ok {
@@ -394,21 +575,33 @@ impl Walk<'_> {
                 listing.contains(sibling.as_bytes())
                     || chunked && {
                         let tree = read(self.tree);
-                        tree.children(work.dir)
+                        tree.children(dir)
                             .any(|child| tree.entry(child).is_some_and(|e| e.name() == sibling))
                     }
             };
-            if let Some(rule) = rules.matches(name, &work.path, has_sibling) {
+            if let Some(rule) = rules.matches(name, path, has_sibling) {
                 listing.set_rule(index, rule);
             }
         }
     }
 
     fn changed(&self) {
-        if !self.dirty.swap(true, Ordering::AcqRel) {
+        if !self.dirty.swap(true, Ordering::AcqRel) && self.job_waiting.load(Ordering::Acquire) {
             self.job_thread.unpark();
         }
     }
+}
+
+/// Whether `CACHEDIR.TAG` inside `dir_fd` starts with the cache tag signature. Symlinks aren't
+/// followed.
+fn valid_cache_tag_at(dir_fd: BorrowedFd<'_>) -> bool {
+    use std::io::Read;
+
+    let mut start = [0u8; CACHE_TAG_SIGNATURE.len()];
+    attr::open_file_at(dir_fd, CACHE_TAG.as_bytes())
+        .map(File::from)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == CACHE_TAG_SIGNATURE)
 }
 
 /// Whether the file starts with the cache tag signature. Symlinks aren't followed.
@@ -488,25 +681,25 @@ mod tests {
             queue: Mutex::new(Queue {
                 stack: Vec::new(),
                 active: 0,
+                waiting: 0,
                 stop: false,
             }),
+            queued: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
             ready: Condvar::new(),
             visited: None,
             dirty: AtomicBool::new(false),
+            job_waiting: AtomicBool::new(false),
             running: AtomicUsize::new(0),
             job_thread: thread::current(),
         };
-        let work = Work {
-            dir: cloud,
-            path: PathBuf::from("/root/cloud"),
-            in_match: false,
-        };
-        let mut walk_buf = Vec::new();
+        let mut bufs = WorkerBufs::new();
         walk.handle_read_error(
-            &work,
+            cloud,
+            Path::new("/root/cloud"),
+            false,
             io::Error::from_raw_os_error(libc::EDEADLK),
-            &mut listing,
-            &mut walk_buf,
+            &mut bufs,
         );
 
         assert!(!helper.0.load(Ordering::SeqCst));

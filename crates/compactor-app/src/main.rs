@@ -15,6 +15,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // Each scan's walkers keep a descriptor per open folder level, and launchd starts apps at
+    // 256. Two windows scanning at once would run out and show readable folders as blocked.
+    compactor_helper::walk::raise_fd_limit();
     compactor_app::run(folders);
     ExitCode::SUCCESS
 }

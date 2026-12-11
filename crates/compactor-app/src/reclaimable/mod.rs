@@ -143,6 +143,13 @@ impl Reclaimable {
         scan.set_rules(Some(self.rules()));
     }
 
+    /// Marks any open lens as stale after the tree changed outside a scan.
+    pub(crate) fn invalidate_lens(&mut self) {
+        if let Some(Overlay::Lens(lens)) = &mut self.overlay {
+            lens.invalidate();
+        }
+    }
+
     fn read(&mut self) {
         match RuleSet::load(&rules_file()) {
             Ok(rules) => {

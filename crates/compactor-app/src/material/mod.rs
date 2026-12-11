@@ -26,21 +26,39 @@ use crate::theme::{Mode, Palette};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Icon(u16);
 
+/// Calls `f` with `name` lowercased, avoiding a heap allocation for ASCII names up to 256 bytes.
+fn with_lowercase<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    if name.is_ascii() && name.len() <= 256 {
+        let mut buf = [0u8; 256];
+        for (dst, src) in buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let lower = std::str::from_utf8(&buf[..name.len()]).expect("ASCII is valid UTF-8");
+        f(lower)
+    } else {
+        f(&name.to_lowercase())
+    }
+}
+
 /// The icon of a file: its exact name first, then its extensions from the longest, such as
 /// `d.ts` before `ts`, then the theme's default. Case doesn't matter, as in the theme.
 pub fn file(name: &str) -> Icon {
-    let name = name.to_lowercase();
-    if let Some(icon) = find(&table::FILE_NAMES, &name) {
-        return icon;
-    }
-    name.match_indices('.')
-        .find_map(|(dot, _)| find(&table::EXTENSIONS, &name[dot + 1..]))
-        .unwrap_or(Icon(table::DEFAULT_FILE))
+    with_lowercase(name, |lower| {
+        if let Some(icon) = find(&table::FILE_NAMES, lower) {
+            return icon;
+        }
+        lower
+            .match_indices('.')
+            .find_map(|(dot, _)| find(&table::EXTENSIONS, &lower[dot + 1..]))
+            .unwrap_or(Icon(table::DEFAULT_FILE))
+    })
 }
 
 /// The icon of a folder by its name, or the theme's default folder.
 pub fn folder(name: &str) -> Icon {
-    find(&table::FOLDER_NAMES, &name.to_lowercase()).unwrap_or(Icon(table::DEFAULT_FOLDER))
+    with_lowercase(name, |lower| {
+        find(&table::FOLDER_NAMES, lower).unwrap_or(Icon(table::DEFAULT_FOLDER))
+    })
 }
 
 /// The icon of a folder or a file by its name.

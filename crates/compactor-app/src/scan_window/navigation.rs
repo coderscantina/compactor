@@ -25,8 +25,9 @@ pub struct Column {
     dir: EntryId,
     rows: Vec<EntryId>,
     known: HashSet<EntryId>,
-    /// The folder's item count when `rows` was last completed, to skip unchanged folders.
-    items_seen: u64,
+    /// Stamp of `dir`'s direct children when `rows` was last synced, to skip unchanged folders
+    /// while deeper subtrees are still scanning.
+    children_stamp: u64,
     not_accounted_for: Option<u64>,
     selected: Option<Row>,
     /// Where the selection was, so a removed entry hands it to the row that took its place.
@@ -41,7 +42,7 @@ impl Column {
             dir,
             rows: Vec::new(),
             known: HashSet::new(),
-            items_seen: 0,
+            children_stamp: 0,
             not_accounted_for: None,
             selected: None,
             selected_index: 0,
@@ -138,7 +139,8 @@ impl Column {
 
     fn resort(&mut self, tree: &Tree, mode: SizeMode) {
         self.rows = tree.children_by_size(self.dir, mode);
-        self.known = self.rows.iter().copied().collect();
+        self.known.clear();
+        self.known.extend(self.rows.iter().copied());
         if self.filter.is_some() {
             let rows = std::mem::take(&mut self.rows);
             self.rows = rows
@@ -146,7 +148,7 @@ impl Column {
                 .filter(|id| self.passes_entry(tree, *id))
                 .collect();
         }
-        self.items_seen = items(tree, self.dir);
+        self.children_stamp = tree.children_stamp(self.dir);
         self.update_not_accounted_for(tree);
     }
 
@@ -158,14 +160,14 @@ impl Column {
         if removed {
             self.known.retain(|id| tree.entry(*id).is_some());
         }
-        let items = items(tree, self.dir);
-        if removed || items != self.items_seen {
+        let stamp = tree.children_stamp(self.dir);
+        if removed || stamp != self.children_stamp {
             for child in tree.children(self.dir) {
                 if self.known.insert(child) && self.passes_entry(tree, child) {
                     self.rows.push(child);
                 }
             }
-            self.items_seen = items;
+            self.children_stamp = stamp;
         }
         self.update_not_accounted_for(tree);
     }
@@ -197,10 +199,6 @@ impl Column {
 
 /// The synthetic row's name, which the column filter matches like any other.
 pub const NOT_ACCOUNTED_FOR: &str = "Not accounted for";
-
-fn items(tree: &Tree, dir: EntryId) -> u64 {
-    tree.entry(dir).map_or(0, |entry| entry.items())
-}
 
 /// Whether an entry opens in a column of its own: a readable folder on the scanned volume.
 pub fn opens(tree: &Tree, id: EntryId) -> bool {

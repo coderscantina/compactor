@@ -114,19 +114,19 @@ impl Lens {
         }
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.sorted = None;
+    }
+
     /// Reads the rows from the tree. While a scan runs they are read again at most twice a
-    /// second, and entries removed meanwhile drop out. The matches are few and read on every
-    /// frame once the scan is done. The files come from the list the scan keeps, or after a
-    /// delete from a pass over the tree, so they are read again only when the scan, the mode or
-    /// the filter changed.
+    /// second, and entries removed meanwhile drop out. Once the scan is done, both lenses keep
+    /// their sorted order until the mode, filter or tree changes.
     fn refresh(&mut self, tree: &Tree, mode: SizeMode, scanning: bool) {
         let due = self.sorted.is_none_or(|(at, sorted_mode)| {
-            let idle = match self.kind {
-                LensKind::Reclaimable => !scanning,
-                LensKind::Files => !scanning && self.sorted_scanning,
-            };
+            let idle = !scanning && self.sorted_scanning;
             idle || sorted_mode != mode || scanning && at.elapsed() >= RESORT_INTERVAL
         });
+        let mut removed = false;
         if due {
             self.rows = match self.kind {
                 LensKind::Reclaimable => {
@@ -157,14 +157,18 @@ impl Lens {
             self.sorted = Some((Instant::now(), mode));
             self.sorted_scanning = scanning;
         } else {
+            let before = self.rows.len();
             self.rows.retain(|id| tree.entry(*id).is_some());
+            removed = self.rows.len() != before;
         }
-        self.total = self
-            .rows
-            .iter()
-            .filter_map(|id| tree.entry(*id))
-            .map(|entry| entry.size(mode))
-            .sum();
+        if due || scanning || removed {
+            self.total = self
+                .rows
+                .iter()
+                .filter_map(|id| tree.entry(*id))
+                .map(|entry| entry.size(mode))
+                .sum();
+        }
         if self.index().is_none() {
             self.selected = self.rows.first().copied();
         }

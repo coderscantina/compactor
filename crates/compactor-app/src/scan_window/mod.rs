@@ -382,6 +382,7 @@ impl ScanWindow {
         self.dirty = true;
         self.resort_due = true;
         self.detail = detail::Detail::default();
+        self.reclaimable.invalidate_lens();
         cx.notify();
     }
 
@@ -473,6 +474,7 @@ impl ScanWindow {
                     self.finished = Some(self.started.elapsed());
                 }
                 self.resort_due = true;
+                self.reclaimable.invalidate_lens();
                 // A rescanned file may have a new date.
                 self.detail = detail::Detail::default();
             }

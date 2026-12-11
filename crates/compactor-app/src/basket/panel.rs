@@ -168,30 +168,34 @@ impl BasketPanel {
         let mode = window.size_mode();
         let mut changed = self.basket.sync(&tree, mode, window.is_scanning()) || mode != self.mode;
         self.mode = mode;
-        let covered: HashSet<EntryId> = if self.basket.is_empty() {
-            HashSet::new()
+        let empty = self.basket.is_empty();
+        if empty {
+            if !self.covered_dirs.is_empty() {
+                self.covered_dirs.clear();
+                changed = true;
+            }
+            // A subtree rescan counts its reclaimable folders again; the figure waits for it.
+            let reclaimable = if window.holds_sizes() {
+                self.reclaimable
+            } else {
+                tree.reclaimable_total()
+            };
+            if reclaimable != self.reclaimable {
+                self.reclaimable = reclaimable;
+                changed = true;
+            }
         } else {
-            window
+            let covered: HashSet<EntryId> = window
                 .navigator()
                 .columns()
                 .iter()
                 .map(|column| column.dir())
                 .filter(|dir| tree.path(*dir).is_some_and(|path| self.basket.holds(&path)))
-                .collect()
-        };
-        if covered != self.covered_dirs {
-            self.covered_dirs = covered;
-            changed = true;
-        }
-        // A subtree rescan counts its reclaimable folders again; the figure waits for it.
-        let reclaimable = if window.holds_sizes() {
-            self.reclaimable
-        } else {
-            tree.reclaimable_total()
-        };
-        if reclaimable != self.reclaimable {
-            self.reclaimable = reclaimable;
-            changed = true;
+                .collect();
+            if covered != self.covered_dirs {
+                self.covered_dirs = covered;
+                changed = true;
+            }
         }
         drop(tree);
         if changed {
