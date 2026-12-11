@@ -1,21 +1,21 @@
 # Status
 
-Updated 2026-12-09. Read by agents at the start of a thread; rewrite it before handing back. The repo folder is now `~/Development/products/compactor` (was `sweeper`), and the T3 project is named compactor.
+Updated 2026-12-11. Compactor 26.12.11 is released: `main` and the tag `v26.12.11` are pushed, the notarized DMG is on [GitHub Releases](https://github.com/coderscantina/compactor/releases/tag/v26.12.11), the cask points at it and Mike's Mac runs it through Homebrew. It holds the hang fixes (cloud-only folders, `Scan::drop`, Quick Look) and the scan and memory performance work on top of 26.11.29. Read by agents at the start of a thread; rewrite it before handing back. The repo folder is now `~/Development/products/compactor` (was `sweeper`), and the T3 project is named compactor.
 
 ## Branches
 
-- `main`: two commits ahead of `origin/main`, not pushed. `db8c863` stops scans from downloading cloud-only (dataless) folders and makes `Scan::drop` detach instead of joining, which caused the UI hangs in the 26.11.29 reports. `6078b0b` runs Quick Look's panel calls on the main queue, which caused the Dec 1 abort. Checks pass; Quick Look was not tried on screen. Next: a patch release once Mike agrees.
-- `perf/scan-and-memory` in the worktree `~/.t3/worktrees/compactor/t3-2d7dd65a-85414164cb664951` (the worktree's original branch `t3/scan-performance-memory` sits at `6078b0b` and can go): 5 perf commits by Gemini 4 Neon plus 2 fixes from an Opus review (descriptor limit, lens refresh). Tree nodes 40 to 17 bytes, scanner peak footprint about half on the capacity fixture, app footprint with a capacity scan 98 to 74 MB, real folders 15 to 40% faster with identical totals. All checks and fixture tests pass. Waiting on Mike's go to merge into `main`, then remove the worktree. Review follow-ups: `extra_sizes` only grows until a root rescan, `find.rs` hand-rolls a second chunked vector, `job_waiting` buys little.
+- `main`: pushed, level with `origin/main`. `perf/scan-and-memory` is merged (`b160e3f`); it and `t3/scan-performance-memory` are deleted. No worktrees.
+- Review follow-ups from the perf work, not done: `extra_sizes` only grows until a root rescan, `find.rs` hand-rolls a second chunked vector, `job_waiting` buys little.
 
 ## Outside this repo
 
-- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.11.29), druck and pr0be formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
+- `coderscantina/homebrew-tap` on GitHub: the Compactor cask (26.12.11, sha256 `a29008b01d076920e49c04ceda4afc86ae2774d391447667263684fc2fefb2eb`), druck, pr0be and mailroom formulae and a Shot Studio cask stub, pushed from `../homebrew-tap`. The repo is private, so `brew install coderscantina/tap/compactor` doesn't work until Mike makes it public.
 - Mike's Trash holds `old-video.mov`, 80 MB of random bytes from the milestone 10 demo. Safe to empty.
 - Released binaries are stripped and no dSYM is kept, so crash reports can't be symbolicated. Follow-up: have `scripts/bundle.sh` keep one per release.
 
 ## Uncommitted work
 
-None on `main`. `dist/` (ignored) holds the released 26.11.29 app and DMGs.
+None on `main`. `dist/` (ignored) holds the released 26.12.11 app and DMG beside the earlier DMGs.
 
 ## Running
 
@@ -28,6 +28,7 @@ Nothing.
 - Scrolling locked to one axis was checked with synthetic scroll events, not on a real trackpad.
 - The dialog, backdrop and tooltip drawn by `src/root.rs` (from `perf/binary-size`) on screen.
 - Milestone 10: a non-zero snapshot count in the app, the helper path (no dates or clone ids there), light mode.
+- 26.12.11: Quick Look and the perf build on screen; only tests and the fixture totals cover them.
 
 ## Known findings
 
