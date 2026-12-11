@@ -3,6 +3,30 @@
 All notable changes to Compactor are documented here.
 Commits follow the [Gitmoji](https://gitmoji.dev/) convention.
 
+## 26.12.11
+
+### Fixes
+
+- 🐛 stop scans from downloading cloud-only folders and hanging the window
+- 🐛 open quick look outside gpui's event handling
+- 🐛 raise the open file limit so parallel scans don't mark folders blocked
+- 🐛 refresh an open lens when a rescan finishes
+
+### Performance
+
+- ⚡️ shrink tree nodes to 16 bytes with directory spans and batched updates
+- ⚡️ walk subdirectories via relative openat with bounded fd stack
+- ⚡️ page tree arenas in fixed-size chunks to cut peak footprint
+- ⚡️ pack find snapshot entries into 12-byte chunks and score in place
+- ⚡️ cut per-frame column, lens, basket and icon work
+
+### Other changes
+
+- 📝 note the published 26.11.29 release in the status
+- 📝 note the updated cask in the status
+- 📝 note the hang fixes and the running perf work in the status
+- 📝 note the reviewed perf branch in the status
+
 ## 26.11.29
 
 A round of usability fixes across the scan window, the basket and the review.
