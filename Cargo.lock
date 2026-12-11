@@ -707,7 +707,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "libc",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
