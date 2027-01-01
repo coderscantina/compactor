@@ -33,7 +33,7 @@ dispatch2 = "0.3.1"
 raw-window-handle = { version = "0.6.2", optional = true }
 # NSFileManager for the picker's mounted volumes and the basket's move to the Trash. The version gpui already builds.
 # Inflates the Material icons that build.rs deflates. The version gpui's png codec already builds.
-miniz_oxide = "0.8.9"
+miniz_oxide = "0.9.1"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
 
 [features]
@@ -42,7 +42,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 control = ["dep:raw-window-handle"]
 
 [build-dependencies]
-miniz_oxide = "0.8.9"
+miniz_oxide = "0.9.1"
 
 [dev-dependencies]
 tempfile = { workspace = true }
